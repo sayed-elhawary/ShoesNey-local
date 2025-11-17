@@ -143,7 +143,10 @@ const Orders = () => {
         setOrders(fetchedOrders.map(order => ({
           ...order,
           unreadCount: order.unreadCount || 0,
-          messages: order.messages || []
+          messages: order.messages || [],
+          // ضمان أن الحقول المخزنة موجودة دائمًا
+          productName: order.productName || 'غير معروف',
+          vendorName: order.vendorName || 'غير معروف',
         })));
         setTotal(res.data.total || 0);
         setError(null);
@@ -176,7 +179,6 @@ const Orders = () => {
     const userRole = getUserRole();
     const handleNewMessage = (message) => {
       const orderId = message.orderId;
-      // تحديث unreadCount فوراً في الـ orders
       if (message.from !== userRole) {
         setOrders(prevOrders =>
           prevOrders.map(o =>
@@ -186,7 +188,6 @@ const Orders = () => {
           )
         );
       }
-      // إذا الشات مفتوح، أضف الرسالة
       if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => {
           const exists = prev.messages?.some(m => m._id === message._id);
@@ -198,7 +199,6 @@ const Orders = () => {
         });
         setTimeout(scrollToBottom, 100);
       }
-      // إظهار زر الإشعار العائم
       if (!isChatManuallyOpened && message.from !== userRole) {
         setShowFloatingChatButton(true);
       }
@@ -267,6 +267,8 @@ const Orders = () => {
           ...updatedOrder,
           messages: updatedOrder.messages || [],
           unreadCount: 0,
+          productName: updatedOrder.productName || 'غير معروف',
+          vendorName: updatedOrder.vendorName || 'غير معروف',
         });
       })
       .catch(console.error);
@@ -395,7 +397,7 @@ const Orders = () => {
     const grouped = {};
     let totalUnreadInGroup = 0;
     ordersList.forEach(order => {
-      const key = `${order.product._id}-${order.user._id}-${order.address}`;
+      const key = `${order.product?._id || order.productName}-${order.user._id}-${order.address}`;
       if (!grouped[key]) {
         grouped[key] = {
           ...order,
@@ -459,7 +461,7 @@ const Orders = () => {
                       new TableCell({ children: [new Paragraph({ text: 'رقم الطلب', rtl: true, bold: true })], width: { size: 10, type: WidthType.PERCENTAGE } }),
                       new TableCell({ children: [new Paragraph({ text: 'الصورة', rtl: true, bold: true })], width: { size: 12, type: WidthType.PERCENTAGE } }),
                       new TableCell({ children: [new Paragraph({ text: 'العميل', rtl: true, bold: true })], width: { size: 12, type: WidthType.PERCENTAGE } }),
-                      new TableCell({ children: [new Paragraph({ text: 'رقم الهاتف', rtl: true, bold: true })], width: { size: 12, type:  WidthType.PERCENTAGE } }),
+                      new TableCell({ children: [new Paragraph({ text: 'رقم الهاتف', rtl: true, bold: true })], width: { size: 12, type: WidthType.PERCENTAGE } }),
                       new TableCell({ children: [new Paragraph({ text: 'العنوان', rtl: true, bold: true })], width: { size: 15, type: WidthType.PERCENTAGE } }),
                       new TableCell({ children: [new Paragraph({ text: 'المنتج', rtl: true, bold: true })], width: { size: 12, type: WidthType.PERCENTAGE } }),
                       new TableCell({ children: [new Paragraph({ text: 'التاجر', rtl: true, bold: true })], width: { size: 12, type: WidthType.PERCENTAGE } }),
@@ -476,8 +478,8 @@ const Orders = () => {
                         new TableCell({ children: [new Paragraph({ text: order.user?.name || 'زائر', rtl: true })] }),
                         new TableCell({ children: [new Paragraph({ text: order.user?.phone || '-', rtl: true })] }),
                         new TableCell({ children: [new Paragraph({ text: order.address || '-', rtl: true })] }),
-                        new TableCell({ children: [new Paragraph({ text: order.product?.name || 'غير معروف', rtl: true })] }),
-                        new TableCell({ children: [new Paragraph({ text: order.product?.vendor?.name || 'غير معروف', rtl: true })] }),
+                        new TableCell({ children: [new Paragraph({ text: order.productName || 'غير معروف', rtl: true })] }),
+                        new TableCell({ children: [new Paragraph({ text: order.vendorName || 'غير معروف', rtl: true })] }),
                         new TableCell({ children: [new Paragraph({ text: new Date(order.createdAt).toLocaleDateString('ar-EG') || '-', rtl: true })] }),
                         new TableCell({ children: [new Paragraph({ text: { pending: 'تحت المراجعة', shipped: 'جاري الشحن', delivered: 'تم التسليم', rejected: 'مرفوض' }[order.status] || 'غير معروف', rtl: true })] }),
                         new TableCell({ children: [new Paragraph({ text: order.isGrouped ? `${order.quantity} (مجمع)` : order.quantity.toString(), rtl: true })] }),
@@ -555,6 +557,8 @@ const Orders = () => {
       ...originalOrder,
       messages: originalOrder.messages || [],
       unreadCount: originalOrder.unreadCount || 0,
+      productName: originalOrder.productName || 'غير معروف',
+      vendorName: originalOrder.vendorName || 'غير معروف',
     });
     setShowFloatingChatButton(false);
     setIsChatManuallyOpened(true);
@@ -605,7 +609,6 @@ const Orders = () => {
       <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold mb-8 text-center bg-clip-text text-transparent bg-gradient-to-r from-red-400 to-red-600 drop-shadow-lg">
         قائمة الطلبات
       </h1>
-
       {/* Error Display */}
       {error && (
         <motion.div className="w-full max-w-4xl bg-red-900/90 text-white p-4 rounded-2xl mb-6 text-center font-medium shadow-2xl" initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} transition={{ duration: 0.3 }}>
@@ -613,7 +616,6 @@ const Orders = () => {
           <button onClick={() => setError(null)} className="ml-4 text-xl font-bold">×</button>
         </motion.div>
       )}
-
       {/* Filters Section */}
       {userRole !== 'customer' && (
         <div className="w-full max-w-7xl mb-8 bg-[#242526] p-6 rounded-2xl shadow-2xl border border-gray-700">
@@ -643,7 +645,6 @@ const Orders = () => {
           </div>
         </div>
       )}
-
       {/* Loading / Empty / Table */}
       <AnimatePresence mode="wait">
         {loading && <motion.p key="loading" className="text-2xl text-gray-400 py-12" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>جاري التحميل...</motion.p>}
@@ -677,8 +678,8 @@ const Orders = () => {
                     <td className="py-4 px-6 text-right font-medium">{order.user?.name || 'زائر'}</td>
                     <td className="py-4 px-6 text-right">{order.user?.phone || '-'}</td>
                     <td className="py-4 px-6 text-right text-ellipsis overflow-hidden max-w-xs">{order.address || '-'}</td>
-                    <td className="py-4 px-6 text-right">{order.product?.name || 'غير معروف'}</td>
-                    <td className="py-4 px-6 text-right">{order.product?.vendor?.name || 'غير معروف'}</td>
+                    <td className="py-4 px-6 text-right">{order.productName || 'غير معروف'}</td>
+                    <td className="py-4 px-6 text-right">{order.vendorName || 'غير معروف'}</td>
                     <td className="py-4 px-6 text-right">{new Date(order.createdAt).toLocaleDateString('ar-EG')}</td>
                     <td className="py-4 px-6 text-right">
                       <span className={`px-4 py-2 rounded-full text-xs font-bold ${order.status === 'pending' ? 'bg-yellow-600/30 text-yellow-300 border border-yellow-600' : order.status === 'shipped' ? 'bg-blue-600/30 text-blue-300 border border-blue-600' : order.status === 'delivered' ? 'bg-green-600/30 text-green-300 border border-green-600' : 'bg-red-600/30 text-red-300 border border-red-600'}`}>
@@ -738,7 +739,6 @@ const Orders = () => {
           </motion.div>
         )}
       </AnimatePresence>
-
       {/* Pagination */}
       {!loading && total > limit && (
         <div className="flex justify-center items-center gap-6 mt-8">
@@ -747,7 +747,6 @@ const Orders = () => {
           <motion.button onClick={() => setPage(prev => prev + 1)} disabled={page * limit >= total} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg" variants={buttonVariants} whileHover={page * limit < total ? "hover" : {}} whileTap={page * limit < total ? "tap" : {}}>التالي</motion.button>
         </div>
       )}
-
       {/* Floating Chat Button */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <motion.div className="fixed bottom-6 right-6 z-50" initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: "spring", stiffness: 300 }}>
@@ -769,7 +768,6 @@ const Orders = () => {
           </button>
         </motion.div>
       )}
-
       {/* Edit Modal */}
       <AnimatePresence>
         {editOrder && !editOrder.isGrouped && (
@@ -788,7 +786,6 @@ const Orders = () => {
           </motion.div>
         )}
       </AnimatePresence>
-
       {/* Messages Modal */}
       <AnimatePresence>
         {selectedOrderForMessages && isChatManuallyOpened && !selectedOrderForMessages.isGrouped && (
@@ -802,14 +799,27 @@ const Orders = () => {
                   <div className="space-y-4">
                     {selectedOrderForMessages.messages.map((msg, index) => {
                       const isMyMessage = msg.from === userRole;
-                      const senderName = msg.from === 'vendor' ? selectedOrderForMessages.product?.vendor?.name : selectedOrderForMessages.user?.name || 'غير معروف';
+                      const senderName = msg.from === 'vendor'
+                        ? (selectedOrderForMessages.vendorName || 'تاجر غير معروف')
+                        : (selectedOrderForMessages.user?.name || 'زائر');
                       return (
                         <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
                           <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${isMyMessage ? 'bg-gradient-to-r from-red-600 to-red-800 text-white' : 'bg-gray-700 text-white'}`}>
-                            <p className="font-bold text-sm opacity-90">{msg.from === 'vendor' ? 'التاجر' : 'العميل'}: {senderName}</p>
+                            <p className="font-bold text-sm opacity-90">
+                              {msg.from === 'vendor' ? 'التاجر' : 'العميل'}: {senderName}
+                            </p>
                             {msg.text && <p className="mt-2 text-lg">{msg.text}</p>}
                             {msg.image && (
-                              <img src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`} alt="صورة الرسالة" className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition" onClick={(e) => { e.stopPropagation(); openMedia(msg.image); }} onError={(e) => { e.target.onerror = null; e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`; }} />
+                              <img
+                                src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`}
+                                alt="صورة الرسالة"
+                                className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition"
+                                onClick={(e) => { e.stopPropagation(); openMedia(msg.image); }}
+                                onError={(e) => {
+                                  e.target.onerror = null;
+                                  e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`;
+                                }}
+                              />
                             )}
                             <div className="flex items-center justify-between mt-3 text-xs opacity-70">
                               <p>{new Date(msg.timestamp).toLocaleString('ar-EG')}</p>
@@ -846,7 +856,6 @@ const Orders = () => {
           </motion.div>
         )}
       </AnimatePresence>
-
       {/* Media Viewer Modal */}
       <AnimatePresence>
         {selectedMedia && (
@@ -861,5 +870,4 @@ const Orders = () => {
     </motion.div>
   );
 };
-
 export default Orders;

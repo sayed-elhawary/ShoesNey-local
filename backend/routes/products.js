@@ -5,17 +5,15 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const Product = require('../models/Product');
+const Order = require('../models/Order'); // ← أضفنا هذا
 const auth = require('../middleware/auth');
 const isAdmin = require('../middleware/isAdmin');
 const isVendor = require('../middleware/isVendor');
-
-// ==================== مكتبات الضغط المتطورة جدًا ====================
 const sharp = require('sharp');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegStatic = require('@ffmpeg-installer/ffmpeg');
 ffmpeg.setFfmpegPath(ffmpegStatic.path);
 
-// === إعداد Multer لرفع الملفات مؤقتًا ===
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dir = 'Uploads/temp/';
@@ -41,15 +39,13 @@ const upload = multer({
     }
     cb(new Error('نوع الملف غير مدعوم! مسموح: صور وفيديوهات فقط'));
   },
-  limits: { fileSize: 500 * 1024 * 1024 }, // 500 ميجا خام (بعد الضغط هيبقى 10-20 ميجا بس)
+  limits: { fileSize: 500 * 1024 * 1024 },
 });
 
-// === معالج أخطاء Multer (نفس اللي عندك بالمللي) ===
 const multerErrorHandler = (err, req, res, next) => {
   if (err instanceof multer.MulterError) {
-     if (err.code === 'LIMIT_FILE_SIZE') { 
-
-     return res.status(400).json({ message: 'حجم الملف كبير جداً! الحد الأقصى 500 ميجابايت' });
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ message: 'حجم الملف كبير جداً! الحد الأقصى 500 ميجابايت' });
     }
     if (err.code === 'LIMIT_UNEXPECTED_FILE') {
       return res.status(400).json({ message: 'تم رفع أكثر من 10 ملفات!' });
@@ -62,19 +58,14 @@ const multerErrorHandler = (err, req, res, next) => {
   next();
 };
 
-// === دالة ضغط الصور بتقنية 2025 (WebP + AVIF اختياري) ===
 async function compressImage(inputPath, outputPath) {
   try {
     await sharp(inputPath)
-      .rotate() // تصليح التوجيه التلقائي
-      .resize(1200, 1200, {
-        fit: 'inside',
-        withoutEnlargement: true
-      })
+      .rotate()
+      .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 85, effort: 6, lossless: false })
       .toFile(outputPath.replace(/\.(jpg|jpeg|png|gif)$/i, '.webp'));
   } catch (err) {
-    // في حالة فشل WebP نرجع لـ JPEG عالي الجودة
     await sharp(inputPath)
       .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 85, mozjpeg: true })
@@ -82,7 +73,6 @@ async function compressImage(inputPath, outputPath) {
   }
 }
 
-// === دالة ضغط الفيديو بأعلى كفاءة (H.264 CRF 28 + 720p) ===
 function compressVideo(inputPath, outputPath) {
   return new Promise((resolve, reject) => {
     ffmpeg(inputPath)
@@ -106,51 +96,91 @@ function compressVideo(inputPath, outputPath) {
   });
 }
 
-// === المعالج الرئيسي للملفات بعد الرفع (السحر الحقيقي) ===
 async function processAndCompressFiles(files) {
   const finalDir = path.join(__dirname, '../Uploads');
   if (!fs.existsSync(finalDir)) {
     fs.mkdirSync(finalDir, { recursive: true });
   }
-
   const images = [];
   const videos = [];
-
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const tempPath = file.path;
     const uniqueName = Date.now() + '-' + Math.round(Math.random() * 1E9) + i;
-
     if (file.mimetype.startsWith('image/')) {
       const finalFileName = uniqueName + '.webp';
       const finalPath = path.join(finalDir, finalFileName);
       await compressImage(tempPath, finalPath);
       images.push(finalFileName);
     }
-
     if (file.mimetype.startsWith('video/')) {
       const finalFileName = uniqueName + '.mp4';
       const finalPath = path.join(finalDir, finalFileName);
       await compressVideo(tempPath, finalPath);
       videos.push(finalFileName);
     }
-
-    // حذف الملف المؤقت فورًا بعد المعالجة
     try {
       if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
     } catch (err) {
       console.warn('فشل حذف الملف المؤقت:', tempPath);
     }
   }
-
   return { images, videos };
 }
 
-// =====================================================================
-// ============================ الروتس الكاملة ===============================
-// =====================================================================
+// === حذف المنتج نهائيًا - مع تحديث حالة الطلبات ===
+router.delete('/:id', auth, async (req, res) => {
+  try {
+    const product = await Product.findById(req.params.id);
+    if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
 
-// عرض المنتجات العامة
+    if (req.user.role !== 'admin' && product.vendor.toString() !== req.user.id) {
+      return res.status(403).json({ message: 'غير مصرح' });
+    }
+
+    // === تحديث الطلبات: كل الطلبات غير shipped/delivered → rejected ===
+    const updateResult = await Order.updateMany(
+      {
+        product: req.params.id,
+        status: { $nin: ['shipped', 'delivered'] }
+      },
+      { status: 'rejected' }
+    );
+    console.log(`تم تحويل ${updateResult.modifiedCount} طلب إلى مرفوض بسبب حذف المنتج`);
+
+    // === حذف الصور والفيديوهات ===
+    if (product.images && product.images.length > 0) {
+      product.images.forEach(img => {
+        const imgPath = path.join(__dirname, '..', 'Uploads', img);
+        if (fs.existsSync(imgPath)) fs.unlinkSync(imgPath);
+      });
+    }
+    if (product.videos && product.videos.length > 0) {
+      product.videos.forEach(vid => {
+        const vidPath = path.join(__dirname, '..', 'Uploads', vid);
+        if (fs.existsSync(vidPath)) fs.unlinkSync(vidPath);
+      });
+    }
+
+    await Product.findByIdAndDelete(req.params.id);
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to('public_products').emit('productDeleted', { _id: req.params.id });
+      // إشعار تحديث الطلبات
+      io.emit('ordersUpdated');
+    }
+
+    res.json({ 
+      message: 'تم حذف المنتج بنجاح. الطلبات القديمة محفوظة وتم تحديث حالتها إذا لزم الأمر.' 
+    });
+  } catch (err) {
+    console.error('Delete product error:', err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// باقي الروتس كما هي (لا تغيير)
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ approved: true }).populate('vendor', 'name');
@@ -187,44 +217,28 @@ router.get('/my-products', auth, isVendor, async (req, res) => {
   }
 });
 
-// === إضافة منتج جديد مع ضغط تلقائي ===
 router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => {
   try {
     const { name, type, price, quantityPerCarton, manufacturer, description } = req.body;
-
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل' });
     }
-
     const { images, videos } = await processAndCompressFiles(req.files);
-
     if (videos.length > 0 && images.length === 0) {
-      // حذف الملفات المضغوطة لو رفع فيديو بدون صور
       [...images, ...videos].forEach(f => {
         const p = path.join(__dirname, '../Uploads', f);
         if (fs.existsSync(p)) fs.unlinkSync(p);
       });
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل عند رفع فيديو' });
     }
-
     const product = new Product({
-      name,
-      type,
-      price: Number(price),
-      quantityPerCarton: Number(quantityPerCarton),
-      manufacturer,
-      description,
-      images,
-      videos,
-      vendor: req.user.id,
-      approved: false
+      name, type, price: Number(price), quantityPerCarton: Number(quantityPerCarton),
+      manufacturer, description, images, videos, vendor: req.user.id, approved: false
     });
-
     await product.save();
     const populated = await product.populate('vendor', 'name');
     const io = req.app.get('io');
     if (io) io.to('admin_notifications').emit('newPendingProduct', populated);
-
     res.status(201).json(populated);
   } catch (err) {
     if (req.files) {
@@ -237,20 +251,16 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
   }
 });
 
-// === تعديل منتج مع رفع ملفات جديدة (مع الضغط) ===
 router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) => {
   try {
     const product = await Product.findOne({ _id: req.params.id, vendor: req.user.id });
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
     let images = product.images;
     let videos = product.videos;
-
     if (req.files && req.files.length > 0) {
       const { images: newImages, videos: newVideos } = await processAndCompressFiles(req.files);
       images = newImages;
       videos = newVideos;
-
       if (videos.length > 0 && images.length === 0) {
         [...images, ...videos].forEach(f => {
           const p = path.join(__dirname, '../Uploads', f);
@@ -259,22 +269,17 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
         return res.status(400).json({ message: 'يجب رفع صورة واحدة عند رفع فيديو' });
       }
     }
-
-    // حذف الملفات القديمة
     [...product.images, ...product.videos].forEach(f => {
-      const p = path.join(__dirname, '../Uploads', f);
+      const p = path.join(__dirname, '..', 'Uploads', f);
       if (fs.existsSync(p)) fs.unlinkSync(p);
     });
-
     const updated = await Product.findOneAndUpdate(
       { _id: req.params.id, vendor: req.user.id },
       { ...req.body, images, videos },
       { new: true }
     ).populate('vendor', 'name');
-
     const io = req.app.get('io');
     if (io) io.to('public_products').emit('productUpdated', updated);
-
     res.json(updated);
   } catch (err) {
     if (req.files) {
@@ -286,7 +291,6 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
   }
 });
 
-// === تحديث بدون ملفات (نفس اللي عندك بالظبط) ===
 router.put('/:id/update', auth, isVendor, async (req, res) => {
   try {
     const product = await Product.findOneAndUpdate(
@@ -295,22 +299,18 @@ router.put('/:id/update', auth, isVendor, async (req, res) => {
       { new: true }
     ).populate('vendor', 'name');
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
     const io = req.app.get('io');
     if (io) io.to('public_products').emit('productUpdated', product);
-
     res.json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 });
 
-// === موافقة على المنتج ===
 router.put('/:id/approve', auth, isAdmin, async (req, res) => {
   try {
     const product = await Product.findByIdAndUpdate(req.params.id, { approved: true }, { new: true }).populate('vendor', 'name');
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productUpdated', product);
@@ -322,12 +322,10 @@ router.put('/:id/approve', auth, isAdmin, async (req, res) => {
   }
 });
 
-// === إلغاء الموافقة ===
 router.put('/:id/unapprove', auth, isAdmin, async (req, res) => {
   try {
     const product = await Product.findByIdAndUpdate(req.params.id, { approved: false }, { new: true }).populate('vendor', 'name');
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productDeleted', { _id: product._id });
@@ -339,29 +337,5 @@ router.put('/:id/unapprove', auth, isAdmin, async (req, res) => {
   }
 });
 
-// === حذف المنتج نهائيًا ===
-router.delete('/:id', auth, isVendor, async (req, res) => {
-  try {
-    const product = await Product.findOne({ _id: req.params.id, vendor: req.user.id });
-    if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
-    [...product.images, ...product.videos].forEach(f => {
-      const p = path.join(__dirname, '../Uploads', f);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    });
-
-    await Product.deleteOne({ _id: req.params.id });
-
-    const io = req.app.get('io');
-    if (io) io.to('public_products').emit('productDeleted', { _id: req.params.id });
-
-    res.json({ message: 'تم الحذف بنجاح' });
-  } catch (err) {
-    res.status(400).json({ message: err.message });
-  }
-});
-
-// === تفعيل معالج الأخطاء في النهاية (زي ما كان عندك بالظبط) ===
 router.use(multerErrorHandler);
-
 module.exports = router;
