@@ -1,6 +1,6 @@
 # استخدام صورة Node.js الرسمية
 FROM node:18-alpine
-
+RUN apk add --no-cache ffmpeg
 # تحديد مجلد العمل
 WORKDIR /app
 

@@ -18,9 +18,9 @@ app.use(cors({
   credentials: true
 }));
 
-// === JSON + URLENCODED ===
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// === JSON + URLENCODED (حجم كبير جدًا عشان الرفع) ===
+app.use(express.json({ limit: '550mb' }));
+app.use(express.urlencoded({ limit: '550mb', extended: true }));
 
 // === Uploads & Public Folders ===
 const uploadsDir = path.join(__dirname, 'Uploads');
@@ -48,7 +48,7 @@ if (!fs.existsSync(publicDir)) {
   console.log('Created public directory');
 }
 
-// === Static Files with Fallback ===
+// === Static Files with Fallback + Cache قوي جدًا ===
 app.use('/Uploads', (req, res, next) => {
   const filePath = path.join(uploadsDir, req.path);
   if (!fs.existsSync(filePath)) {
@@ -104,11 +104,10 @@ const io = new Server(server, {
 });
 
 // === Online Users Tracking ===
-const onlineUsers = new Map(); // { userId: { socketId, role, name, connectedAt } }
+const onlineUsers = new Map();
 app.set('io', io);
 app.set('onlineUsers', onlineUsers);
 
-// === Broadcast Online Users Update ===
 function broadcastOnlineUsersUpdate() {
   const data = {
     count: onlineUsers.size,
@@ -120,7 +119,6 @@ function broadcastOnlineUsersUpdate() {
   console.log(`[ONLINE] ${onlineUsers.size} users → admin_room`);
 }
 
-// === Unread Messages Update ===
 async function emitUnreadCountUpdate(orderId, io) {
   try {
     const Order = require('./models/Order');
@@ -128,32 +126,27 @@ async function emitUnreadCountUpdate(orderId, io) {
       .populate('user', '_id')
       .populate({ path: 'product', populate: { path: 'vendor', select: '_id' } });
     if (!order?.product?.vendor) return;
-
     const customerId = order.user._id.toString();
     const vendorId = order.product.vendor._id.toString();
     const customerUnread = (order.messages || []).filter(m => m.from === 'vendor' && !m.isRead).length;
     const vendorUnread = (order.messages || []).filter(m => m.from === 'customer' && !m.isRead).length;
-
     io.to(`user_${customerId}`).emit('unreadUpdate', { orderId, unreadCount: customerUnread });
     io.to(`user_${vendorId}`).emit('unreadUpdate', { orderId, unreadCount: vendorUnread });
     io.to('admin_room').emit('unreadUpdate', { orderId, unreadCount: Math.max(customerUnread, vendorUnread) });
-
     console.log(`[UNREAD] order=${orderId}, C:${customerUnread}, V:${vendorUnread}`);
   } catch (err) {
     console.error('emitUnreadCountUpdate error:', err);
   }
 }
 
-// === Socket.IO Connection ===
 io.on('connection', (socket) => {
   console.log('New socket:', socket.id);
 
-  // === Pre-auth: Join admin_room if role=admin in query ===
   const queryRole = socket.handshake.query.role;
   if (queryRole === 'admin') {
     socket.join('admin_room');
     console.log(`[PRE-AUTH] Admin joined admin_room (socket: ${socket.id})`);
-    broadcastOnlineUsersUpdate(); // تحديث فوري
+    broadcastOnlineUsersUpdate();
   }
 
   socket.on('authenticate', async ({ userId, role }) => {
@@ -162,7 +155,6 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // === Remove old socket if reconnecting ===
     if (onlineUsers.has(userId)) {
       const old = onlineUsers.get(userId);
       if (old.socketId !== socket.id) {
@@ -171,7 +163,6 @@ io.on('connection', (socket) => {
       }
     }
 
-    // === Fetch user name ===
     let userName = 'مجهول';
     try {
       if (role === 'customer') {
@@ -189,14 +180,12 @@ io.on('connection', (socket) => {
       console.error('Name fetch error:', err);
     }
 
-    // === Save user ===
     onlineUsers.set(userId, {
       socketId: socket.id,
       role,
       name: userName,
       connectedAt: new Date()
     });
-
     socket.join(`user_${userId}`);
     if (role === 'admin') {
       socket.join('admin_room');
@@ -207,7 +196,6 @@ io.on('connection', (socket) => {
         }))
       });
     }
-
     console.log(`[AUTH] ${userId} (${userName}, ${role}) online`);
     broadcastOnlineUsersUpdate();
     markDeliveredForUser(userId, role, io);
@@ -234,7 +222,6 @@ io.on('connection', (socket) => {
   });
 });
 
-// === Mark Delivered on Connect ===
 async function markDeliveredForUser(userId, role, io) {
   try {
     const Order = require('./models/Order');
@@ -242,7 +229,6 @@ async function markDeliveredForUser(userId, role, io) {
                 : role === 'vendor' ? { 'product.vendor': userId }
                 : role === 'admin' ? {} : null;
     if (!query) return;
-
     const orders = await Order.find(query).populate('product', 'vendor');
     for (let order of orders) {
       const from = role === 'customer' ? 'vendor' : 'customer';
@@ -264,14 +250,12 @@ async function markDeliveredForUser(userId, role, io) {
   }
 }
 
-// === Heartbeat: Update every 15s ===
 setInterval(broadcastOnlineUsersUpdate, 15000);
-
 app.set('emitUnreadCountUpdate', emitUnreadCountUpdate);
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on http//13.233.184.129:${PORT}`);
+  console.log(`Server running on http://13.233.184.129:${PORT}`); // تم تصليح الـ http//
   console.log(`API: https://shoesnet.shop/api`);
   console.log(`Socket.IO: Heartbeat every 15s`);
 });

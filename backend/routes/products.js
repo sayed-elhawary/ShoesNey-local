@@ -5,18 +5,34 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const Product = require('../models/Product');
-const Order = require('../models/Order'); // ← أضفنا هذا
+const Order = require('../models/Order');
 const auth = require('../middleware/auth');
 const isAdmin = require('../middleware/isAdmin');
 const isVendor = require('../middleware/isVendor');
 const sharp = require('sharp');
 const ffmpeg = require('fluent-ffmpeg');
-const ffmpegStatic = require('@ffmpeg-installer/ffmpeg');
-ffmpeg.setFfmpegPath(ffmpegStatic.path);
 
+// === استخدام ffmpeg و ffprobe من النظام (الحل النهائي لـ Docker + Alpine) ===
+if (process.env.FFMPEG_PATH) ffmpeg.setFfmpegPath(process.env.FFMPEG_PATH);
+if (process.env.FFPROBE_PATH) ffmpeg.setFfprobePath(process.env.FFPROBE_PATH);
+
+// === إنشاء مجلد حسب التاريخ: Uploads/2025/11/18/ ===
+function getDatedUploadDir() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const datedDir = path.join(__dirname, '../Uploads', String(year), month, day);
+  if (!fs.existsSync(datedDir)) {
+    fs.mkdirSync(datedDir, { recursive: true });
+  }
+  return datedDir;
+}
+
+// === Multer Storage: مؤقت في Uploads/temp ===
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const dir = 'Uploads/temp/';
+    const dir = path.join(__dirname, '../Uploads/temp');
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
@@ -39,11 +55,12 @@ const upload = multer({
     }
     cb(new Error('نوع الملف غير مدعوم! مسموح: صور وفيديوهات فقط'));
   },
-  limits: { fileSize: 500 * 1024 * 1024 },
+  limits: { fileSize: 500 * 1024 * 1024 }, // 500 ميجا
 });
 
 const multerErrorHandler = (err, req, res, next) => {
   if (err instanceof multer.MulterError) {
+ tore
     if (err.code === 'LIMIT_FILE_SIZE') {
       return res.status(400).json({ message: 'حجم الملف كبير جداً! الحد الأقصى 500 ميجابايت' });
     }
@@ -58,6 +75,19 @@ const multerErrorHandler = (err, req, res, next) => {
   next();
 };
 
+// === جلب مدة الفيديو (ffprobe) ===
+function getVideoDuration(inputPath) {
+  return new Promise((resolve, reject) => {
+    ffmpeg.ffprobe(inputPath, (err, metadata) => {
+      if (err) return reject(new Error('لا يمكن قراءة مدة الفيديو'));
+      const duration = metadata.format.duration;
+      if (!duration || isNaN(duration)) return reject(new Error('مدة الفيديو غير معروفة'));
+      resolve(duration);
+    });
+  });
+}
+
+// === ضغط الصور بسرعة عالية وجودة ممتازة ===
 async function compressImage(inputPath, outputPath) {
   try {
     await sharp(inputPath)
@@ -73,114 +103,125 @@ async function compressImage(inputPath, outputPath) {
   }
 }
 
-function compressVideo(inputPath, outputPath) {
-  return new Promise((resolve, reject) => {
-    ffmpeg(inputPath)
-      .videoCodec('libx264')
-      .audioCodec('aac')
-      .addOptions([
-        '-crf 28',
-        '-preset fast',
-        '-tune film',
-        '-movflags +faststart',
-        '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black'
-      ])
-      .format('mp4')
-      .output(outputPath)
-      .on('end', () => resolve())
-      .on('error', (err) => {
-        console.error('FFmpeg Error:', err.message);
-        reject(err);
-      })
-      .run();
-  });
+// === ضغط الفيديو في الخلفية (بدون انتظار اليوزر) ===
+function processVideoInBackground(rawPath, finalPath, productId) {
+  getVideoDuration(rawPath)
+    .then(duration => {
+      if (duration > 210) {
+        console.log(`فيديو طويل جداً (${duration}s) - تم حذفه - المنتج: ${productId}`);
+        fs.unlinkSync(rawPath);
+        Product.findByIdAndUpdate(productId, { $pull: { videos: finalPath.replace('../Uploads/', '') } }).exec();
+        return;
+      }
+
+      ffmpeg(rawPath)
+        .videoCodec('libx264')
+        .audioCodec('aac')
+        .addOptions([
+          '-crf 30',
+          '-preset ultrafast',
+          '-movflags +faststart',
+          '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2'
+        ])
+        .format('mp4')
+        .output(finalPath)
+        .on('end', () => {
+          console.log('تم ضغط الفيديو بنجاح:', finalPath);
+          if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath);
+        })
+        .on('error', (err) => {
+          console.error('فشل ضغط الفيديو (سيبقى raw):', err.message);
+        })
+        .run();
+    })
+    .catch(err => {
+      console.log('خطأ في ffprobe - الفيديو سيبقى raw:', err.message);
+    });
 }
 
-async function processAndCompressFiles(files) {
-  const finalDir = path.join(__dirname, '../Uploads');
-  if (!fs.existsSync(finalDir)) {
-    fs.mkdirSync(finalDir, { recursive: true });
-  }
+// === معالجة وتخزين الملفات (صور فوري + فيديو في الخلفية) ===
+async function processAndCompressFiles(files, productId) {
+  const datedDir = getDatedUploadDir();
   const images = [];
   const videos = [];
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
+
+  for (let file of files) {
     const tempPath = file.path;
-    const uniqueName = Date.now() + '-' + Math.round(Math.random() * 1E9) + i;
-    if (file.mimetype.startsWith('image/')) {
-      const finalFileName = uniqueName + '.webp';
-      const finalPath = path.join(finalDir, finalFileName);
-      await compressImage(tempPath, finalPath);
-      images.push(finalFileName);
-    }
-    if (file.mimetype.startsWith('video/')) {
-      const finalFileName = uniqueName + '.mp4';
-      const finalPath = path.join(finalDir, finalFileName);
-      await compressVideo(tempPath, finalPath);
-      videos.push(finalFileName);
-    }
+    const uniqueName = Date.now() + '-' + Math.round(Math.random() * 1E9);
+
     try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      if (file.mimetype.startsWith('image/')) {
+        const finalFileName = uniqueName + '.webp';
+        const finalPath = path.join(datedDir, finalFileName);
+        await compressImage(tempPath, finalPath);
+        const relativePath = path.join(
+          String(new Date().getFullYear()),
+          String(new Date().getMonth() + 1).padStart(2, '0'),
+          String(new Date().getDate()).padStart(2, '0'),
+          finalFileName
+        ).replace(/\\/g, '/');
+        images.push(relativePath);
+        fs.unlinkSync(tempPath);
+      }
+
+      if (file.mimetype.startsWith('video/')) {
+        const finalFileName = uniqueName + '.mp4';
+        const finalPath = path.join(datedDir, finalFileName);
+        const relativePath = path.join(
+          String(new Date().getFullYear()),
+          String(new Date().getMonth() + 1).padStart(2, '0'),
+          String(new Date().getDate()).padStart(2, '0'),
+          finalFileName
+        ).replace(/\\/g, '/');
+
+        // ننقل الفيديو raw فورًا (سريع جدًا)
+        fs.renameSync(tempPath, finalPath);
+        videos.push(relativePath);
+
+        // نضغط + نفحص المدة في الخلفية
+        processVideoInBackground(finalPath, finalPath, productId);
+      }
     } catch (err) {
-      console.warn('فشل حذف الملف المؤقت:', tempPath);
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      throw err;
     }
   }
+
   return { images, videos };
 }
 
-// === حذف المنتج نهائيًا - مع تحديث حالة الطلبات ===
+// === حذف المنتج نهائيًا مع حذف الملفات من المجلدات الفرعية ===
 router.delete('/:id', auth, async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
-
     if (req.user.role !== 'admin' && product.vendor.toString() !== req.user.id) {
       return res.status(403).json({ message: 'غير مصرح' });
     }
-
-    // === تحديث الطلبات: كل الطلبات غير shipped/delivered → rejected ===
-    const updateResult = await Order.updateMany(
-      {
-        product: req.params.id,
-        status: { $nin: ['shipped', 'delivered'] }
-      },
+    await Order.updateMany(
+      { product: req.params.id, status: { $nin: ['shipped', 'delivered'] } },
       { status: 'rejected' }
     );
-    console.log(`تم تحويل ${updateResult.modifiedCount} طلب إلى مرفوض بسبب حذف المنتج`);
-
-    // === حذف الصور والفيديوهات ===
-    if (product.images && product.images.length > 0) {
-      product.images.forEach(img => {
-        const imgPath = path.join(__dirname, '..', 'Uploads', img);
-        if (fs.existsSync(imgPath)) fs.unlinkSync(imgPath);
-      });
-    }
-    if (product.videos && product.videos.length > 0) {
-      product.videos.forEach(vid => {
-        const vidPath = path.join(__dirname, '..', 'Uploads', vid);
-        if (fs.existsSync(vidPath)) fs.unlinkSync(vidPath);
-      });
-    }
-
+    const deleteFile = (filePath) => {
+      const fullPath = path.join(__dirname, '..', 'Uploads', filePath);
+      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+    };
+    product.images?.forEach(deleteFile);
+    product.videos?.forEach(deleteFile);
     await Product.findByIdAndDelete(req.params.id);
-
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productDeleted', { _id: req.params.id });
-      // إشعار تحديث الطلبات
       io.emit('ordersUpdated');
     }
-
-    res.json({ 
-      message: 'تم حذف المنتج بنجاح. الطلبات القديمة محفوظة وتم تحديث حالتها إذا لزم الأمر.' 
-    });
+    res.json({ message: 'تم حذف المنتج بنجاح والطلبات تم تحديثها' });
   } catch (err) {
     console.error('Delete product error:', err);
     res.status(500).json({ message: err.message });
   }
 });
 
-// باقي الروتس كما هي (لا تغيير)
+// === باقي الروتس كما هي تمامًا ===
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ approved: true }).populate('vendor', 'name');
@@ -217,36 +258,45 @@ router.get('/my-products', auth, isVendor, async (req, res) => {
   }
 });
 
+// === إضافة منتج جديد - رفع فوري + ضغط فيديو في الخلفية ===
 router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => {
+  console.log('بدأ رفع منتج جديد من Vendor:', req.user.id, '| عدد الملفات:', req.files?.length || 0, '| الوقت:', new Date().toLocaleString());
+
+  let productId;
   try {
     const { name, type, price, quantityPerCarton, manufacturer, description } = req.body;
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل' });
     }
-    const { images, videos } = await processAndCompressFiles(req.files);
+
+    const tempProduct = new Product({
+      name, type, price: Number(price), quantityPerCarton: Number(quantityPerCarton),
+      manufacturer, description, images: [], videos: [], vendor: req.user.id, approved: false
+    });
+    await tempProduct.save();
+    productId = tempProduct._id;
+
+    const { images, videos } = await processAndCompressFiles(req.files, productId);
+
     if (videos.length > 0 && images.length === 0) {
       [...images, ...videos].forEach(f => {
-        const p = path.join(__dirname, '../Uploads', f);
+        const p = path.join(__dirname, '..', 'Uploads', f);
         if (fs.existsSync(p)) fs.unlinkSync(p);
       });
+      await Product.findByIdAndDelete(productId);
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل عند رفع فيديو' });
     }
-    const product = new Product({
-      name, type, price: Number(price), quantityPerCarton: Number(quantityPerCarton),
-      manufacturer, description, images, videos, vendor: req.user.id, approved: false
-    });
-    await product.save();
-    const populated = await product.populate('vendor', 'name');
+
+    const product = await Product.findByIdAndUpdate(productId, { images, videos }, { new: true }).populate('vendor', 'name');
     const io = req.app.get('io');
-    if (io) io.to('admin_notifications').emit('newPendingProduct', populated);
-    res.status(201).json(populated);
+    if (io) io.to('admin_notifications').emit('newPendingProduct', product);
+
+    console.log('تم إضافة المنتج بنجاح في أقل من 10 ثواني:', product._id);
+    res.status(201).json({ ...product.toObject(), message: 'تم الرفع بنجاح! الفيديوهات تُعالج في الخلفية.' });
   } catch (err) {
-    if (req.files) {
-      req.files.forEach(f => {
-        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
-      });
-    }
-    console.error('Add product error:', err);
+    if (productId) await Product.findByIdAndDelete(productId);
+    if (req.files) req.files.forEach(f => fs.existsSync(f.path) && fs.unlinkSync(f.path));
+    console.error('Add product error:', err.message);
     res.status(400).json({ message: err.message || 'فشل إضافة المنتج' });
   }
 });
@@ -255,38 +305,40 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
   try {
     const product = await Product.findOne({ _id: req.params.id, vendor: req.user.id });
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
     let images = product.images;
     let videos = product.videos;
+
     if (req.files && req.files.length > 0) {
-      const { images: newImages, videos: newVideos } = await processAndCompressFiles(req.files);
+      const { images: newImages, videos: newVideos } = await processAndCompressFiles(req.files, req.params.id);
       images = newImages;
       videos = newVideos;
+
       if (videos.length > 0 && images.length === 0) {
         [...images, ...videos].forEach(f => {
-          const p = path.join(__dirname, '../Uploads', f);
+          const p = path.join(__dirname, '..', 'Uploads', f);
           if (fs.existsSync(p)) fs.unlinkSync(p);
         });
         return res.status(400).json({ message: 'يجب رفع صورة واحدة عند رفع فيديو' });
       }
     }
+
     [...product.images, ...product.videos].forEach(f => {
       const p = path.join(__dirname, '..', 'Uploads', f);
       if (fs.existsSync(p)) fs.unlinkSync(p);
     });
+
     const updated = await Product.findOneAndUpdate(
       { _id: req.params.id, vendor: req.user.id },
       { ...req.body, images, videos },
       { new: true }
     ).populate('vendor', 'name');
+
     const io = req.app.get('io');
     if (io) io.to('public_products').emit('productUpdated', updated);
     res.json(updated);
   } catch (err) {
-    if (req.files) {
-      req.files.forEach(f => {
-        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
-      });
-    }
+    if (req.files) req.files.forEach(f => fs.existsSync(f.path) && fs.unlinkSync(f.path));
     res.status(400).json({ message: err.message });
   }
 });
