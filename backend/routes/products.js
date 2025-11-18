@@ -191,37 +191,112 @@ async function processAndCompressFiles(files, productId) {
 }
 
 // === حذف المنتج نهائيًا مع حذف الملفات من المجلدات الفرعية ===
+// === حذف المنتج نهائيًا مع حذف الملفات فقط إذا ما فيش طلبات تستخدمها ===
 router.delete('/:id', auth, async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
     if (!product) return res.status(404).json({ message: 'المنتج غير موجود' });
+
     if (req.user.role !== 'admin' && product.vendor.toString() !== req.user.id) {
       return res.status(403).json({ message: 'غير مصرح' });
     }
+
+    // رفض الطلبات اللي لسه pending أو accepted
     await Order.updateMany(
-      { product: req.params.id, status: { $nin: ['shipped', 'delivered'] } },
+      { product: req.params.id, status: { $nin: ['shipped', 'delivered', 'rejected'] } },
       { status: 'rejected' }
     );
+
+    // جلب كل المسارات المستخدمة في الطلبات (حتى المرفوضة والقديمة)
+    const usedFiles = await Order.distinct('selectedImage', {
+      selectedImage: { $in: [...(product.images || []), ...(product.videos || [])] }
+    });
+
+    const filesToDelete = [];
+    const filesToKeep = new Set(usedFiles.map(f => f.toString()));
+
+    // الصور والفيديوهات اللي في المنتج
+    const allProductFiles = [...(product.images || []), ...(product.videos || [])];
+
+    allProductFiles.forEach(filePath => {
+      if (!filesToKeep.has(filePath)) {
+        filesToDelete.push(filePath);
+      }
+    });
+
+    // حذف الملفات اللي مافيش طلب بيستخدمها فقط
     const deleteFile = (filePath) => {
       const fullPath = path.join(__dirname, '..', 'Uploads', filePath);
-      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+      if (fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+        console.log('تم حذف ملف غير مستخدم:', filePath);
+      }
     };
-    product.images?.forEach(deleteFile);
-    product.videos?.forEach(deleteFile);
+
+    filesToDelete.forEach(deleteFile);
+
+    // حذف المنتج من قاعدة البيانات
     await Product.findByIdAndDelete(req.params.id);
+
     const io = req.app.get('io');
     if (io) {
       io.to('public_products').emit('productDeleted', { _id: req.params.id });
       io.emit('ordersUpdated');
     }
-    res.json({ message: 'تم حذف المنتج بنجاح والطلبات تم تحديثها' });
+
+    res.json({ 
+      message: 'تم حذف المنتج بنجاح، والملفات غير المستخدمة تم حذفها فقط' 
+    });
   } catch (err) {
     console.error('Delete product error:', err);
     res.status(500).json({ message: err.message });
   }
 });
-
 // === باقي الروتس كما هي تمامًا ===
+
+// === تنظيف الملفات اليتيمة (Orphaned Files) - يدوي أو cron job ===
+router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
+  try {
+    // جلب كل المسارات المستخدمة في الطلبات
+    const usedInOrders = await Order.distinct('selectedImage');
+
+    // جلب كل المنتجات الحالية
+    const products = await Product.find({});
+    const usedInProducts = new Set();
+    products.forEach(p => {
+      [...(p.images || []), ...(p.videos || [])].forEach(f => usedInProducts.add(f));
+    });
+
+    // كل الملفات المستخدمة = في المنتجات أو في الطلبات
+    const allUsed = new Set([...usedInOrders, ...Array.from(usedInProducts)]);
+
+    // مسح مجلد Uploads كله (بحذر)
+    const uploadsDir = path.join(__dirname, '..', 'Uploads');
+    const deleteOrphaned = (dir) => {
+      if (!fs.existsSync(dir)) return;
+      fs.readdirSync(dir).forEach(file => {
+        const fullPath = path.join(dir, file);
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+          deleteOrphaned(fullPath);
+        } else {
+          const relativePath = path.relative(uploadsDir, fullPath).replace(/\\/g, '/');
+          if (!allUsed.has(relativePath)) {
+            fs.unlinkSync(fullPath);
+            console.log('تم حذف ملف يتيم:', relativePath);
+          }
+        }
+      });
+    };
+
+    deleteOrphaned(uploadsDir);
+    res.json({ message: 'تم تنظيف الملفات اليتيمة بنجاح' });
+  } catch (err) {
+    console.error('Cleanup error:', err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ approved: true }).populate('vendor', 'name');
