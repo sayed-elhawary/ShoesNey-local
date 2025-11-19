@@ -8,15 +8,18 @@ const VendorDashboard = () => {
   const [form, setForm] = useState({
     name: '', type: '', price: '', quantityPerCarton: '', manufacturer: '', description: ''
   });
-  const [selectedFiles, setSelectedFiles] = useState([]); // جميع الملفات (صور + فيديو)
-  const [previewFiles, setPreviewFiles] = useState([]); // للعرض المسبق
+  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [previewFiles, setPreviewFiles] = useState([]);
   const [selectedMedia, setSelectedMedia] = useState(null);
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
   const [loading, setLoading] = useState(false);
+  // === حالة الـ Progress Bar الجديدة ===
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatus, setUploadStatus] = useState(''); // "جاري الرفع..." | "جاري معالجة الصور..." | "تم بنجاح"
   const [editingProduct, setEditingProduct] = useState(null);
   const fileInputRef = useRef(null);
 
-  // === جلب المنتجات (يتحدث تلقائيًا بعد أي تغيير) ===
+  // === جلب المنتجات ===
   const fetchProducts = () => {
     const token = localStorage.getItem('token');
     const userId = localStorage.getItem('userId');
@@ -35,10 +38,8 @@ const VendorDashboard = () => {
           }
           return false;
         });
-        // ترتيب تنازلي حسب التعديث (الأحدث فوق)
         const sorted = filtered.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
         setProducts(sorted);
-        showToast('تم تحديث المنتجات بنجاح', 'success');
       })
       .catch(err => {
         console.error('خطأ في جلب المنتجات:', err);
@@ -47,13 +48,12 @@ const VendorDashboard = () => {
       .finally(() => setLoading(false));
   };
 
-  // === جلب المنتجات عند التحميل + بعد أي تغيير ===
   useEffect(() => {
     fetchProducts();
   }, []);
 
-  // === إضافة منتج ===
-  const handleAddProduct = () => {
+  // === إضافة منتج مع Progress Bar حقيقي ===
+  const handleAddProduct = async () => {
     if (!form.name || !form.type || !form.price || !form.quantityPerCarton || !form.manufacturer) {
       showToast('يرجى ملء جميع الحقول المطلوبة', 'error');
       return;
@@ -68,24 +68,53 @@ const VendorDashboard = () => {
       showToast('يجب رفع صورة واحدة على الأقل عند رفع فيديو', 'error');
       return;
     }
+
     const formData = new FormData();
     Object.keys(form).forEach(key => formData.append(key, form[key]));
     selectedFiles.forEach(file => formData.append('files', file));
+
     const token = localStorage.getItem('token');
     setLoading(true);
-    axios.post(`${process.env.REACT_APP_API_URL}/api/products`, formData, {
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' },
-    })
-      .then(res => {
-        showToast('تم إضافة المنتج بنجاح', 'success');
+    setUploadProgress(0);
+    setUploadStatus('جاري رفع الملفات...');
+
+    try {
+      await axios.post(`${process.env.REACT_APP_API_URL}/api/products`, formData, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'multipart/form-data'
+        },
+        onUploadProgress: (progressEvent) => {
+          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+          setUploadProgress(percent);
+          if (percent < 70) {
+            setUploadStatus('جاري رفع الملفات...');
+          } else if (percent < 95) {
+            setUploadStatus('جاري معالجة الصور والفيديوهات...');
+          } else {
+            setUploadStatus('جاري الإنهاء...');
+          }
+        }
+      });
+
+      setUploadProgress(100);
+      setUploadStatus('تم الرفع بنجاح!');
+      showToast('تم إضافة المنتج بنجاح!', 'success');
+
+      setTimeout(() => {
         resetForm();
         fetchProducts();
-      })
-      .catch(err => {
-        const msg = err.response?.data?.message || 'خطأ في إضافة المنتج';
-        showToast(msg, 'error');
-      })
-      .finally(() => setLoading(false));
+        setUploadProgress(0);
+        setUploadStatus('');
+      }, 1500);
+    } catch (err) {
+      const msg = err.response?.data?.message || 'فشل رفع المنتج';
+      showToast(msg, 'error');
+      setUploadProgress(0);
+      setUploadStatus('');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const resetForm = () => {
@@ -97,18 +126,20 @@ const VendorDashboard = () => {
 
   const handleFileChange = (e) => {
     const files = Array.from(e.target.files);
-    const maxSize = 50 * 1024 * 1024;
+    const maxSize = 500 * 1024 * 1024; // 500 ميجا بايت
     const validFiles = files.filter(f => {
       if (f.size > maxSize) {
-        showToast(`الملف ${f.name} كبير جدًا! الحد الأقصى 50 ميجابايت.`, 'error');
+        showToast(`الملف ${f.name} كبير جدًا! الحد الأقصى 500 ميجابايت`, 'error');
         return false;
       }
       return true;
     });
+
     if (validFiles.length + selectedFiles.length > 10) {
-      showToast('حد أقصى 10 ملفات فقط (صور وفيديوهات)', 'error');
+      showToast('حد أقصى 10 ملفات فقط', 'error');
       return;
     }
+
     setSelectedFiles(prev => [...prev, ...validFiles]);
     const previews = validFiles.map(file => ({
       url: URL.createObjectURL(file),
@@ -134,11 +165,10 @@ const VendorDashboard = () => {
         showToast('تم حذف المنتج بنجاح', 'success');
         fetchProducts();
       })
-      .catch(err => showToast('خطأ في حذف المنتج: ' + err.message, 'error'))
+      .catch(err => showToast('خطأ في الحذف', 'error'))
       .finally(() => setLoading(false));
   };
 
-  // === تحديث المنتج بدون رفع ملفات ===
   const handleUpdateProduct = () => {
     if (!editingProduct.name || !editingProduct.type || !editingProduct.price || !editingProduct.quantityPerCarton || !editingProduct.manufacturer) {
       showToast('يرجى ملء جميع الحقول المطلوبة', 'error');
@@ -149,15 +179,12 @@ const VendorDashboard = () => {
     axios.put(`${process.env.REACT_APP_API_URL}/api/products/${editingProduct._id}/update`, editingProduct, {
       headers: { Authorization: `Bearer ${token}` }
     })
-      .then(res => {
-        showToast('تم تحديث المنتج وإعادة عرضه كجديد بنجاح', 'success');
+      .then(() => {
+        showToast('تم تحديث المنتج بنجاح', 'success');
         setEditingProduct(null);
         fetchProducts();
       })
-      .catch(err => {
-        const msg = err.response?.data?.message || 'فشل التحديث';
-        showToast(msg, 'error');
-      })
+      .catch(err => showToast('فشل التحديث', 'error'))
       .finally(() => setLoading(false));
   };
 
@@ -177,12 +204,11 @@ const VendorDashboard = () => {
       </div>
 
       <div className="relative z-10 w-full max-w-7xl mx-auto">
-        {/* === العنوان === */}
         <div className="text-center mb-10">
           <h1 className="text-3xl md:text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-red-400 to-red-600">
             لوحة تحكم التاجر
           </h1>
-          <p className="text-red-300 mt-2 text-lg">إدارة منتجاتك بسهولة</p>
+          <p className="text-red-300 mt-2 text-lg">إدارة منتجاتك بسهولة وسرعة فائقة</p>
         </div>
 
         {/* === Toast === */}
@@ -262,17 +288,41 @@ const VendorDashboard = () => {
           )}
 
           <div className="flex gap-3 mt-6">
-            <button onClick={handleAddProduct} disabled={loading} className="flex-1 py-3 rounded-xl text-white font-bold bg-gradient-to-r from-green-600 to-green-700 shadow-lg disabled:opacity-70 transition">
-              {loading ? 'جارٍ الإضافة...' : 'إضافة منتج'}
+            <button
+              onClick={handleAddProduct}
+              disabled={loading}
+              className="flex-1 py-3 rounded-xl text-white font-bold bg-gradient-to-r from-green-600 to-green-700 shadow-lg disabled:opacity-70 transition relative overflow-hidden"
+            >
+              {loading ? 'جاري الرفع...' : 'إضافة منتج'}
             </button>
             <button onClick={resetForm} className="flex-1 py-3 rounded-xl text-white font-bold bg-gradient-to-r from-gray-600 to-gray-700 shadow-lg transition">
               مسح النموذج
             </button>
           </div>
+
+          {/* === Progress Bar الآن تحت الأزرار مباشرة === */}
+          {uploadProgress > 0 && (
+            <div className="mt-6 bg-[#242526] rounded-2xl p-6 shadow-2xl border border-red-500/50">
+              <div className="flex justify-between items-center mb-3">
+                <p className="text-lg font-bold text-red-400">{uploadStatus}</p>
+                <p className="text-2xl font-bold">{uploadProgress}%</p>
+              </div>
+              <div className="w-full bg-gray-800 rounded-full h-6 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-red-600 to-red-400 transition-all duration-500 ease-out flex items-center justify-end pr-4"
+                  style={{ width: `${uploadProgress}%` }}
+                >
+                  {uploadProgress === 100 && (
+                    <span className="text-white text-sm font-bold">تم!</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* === قائمة المنتجات === */}
-        {loading ? (
+        {loading && uploadProgress === 0 ? (
           <div className="flex justify-center py-20">
             <div className="w-16 h-16 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
           </div>
@@ -402,7 +452,7 @@ const VendorDashboard = () => {
                 disabled={loading}
                 className="flex-1 py-3 rounded-xl text-white font-bold bg-gradient-to-r from-blue-600 to-blue-700 shadow-lg disabled:opacity-70 transition"
               >
-                {loading ? 'جارٍ التحديث...' : 'تحديث المنتج'}
+                {loading ? 'جاري التحديث...' : 'تحديث المنتج'}
               </button>
               <button
                 onClick={() => setEditingProduct(null)}
