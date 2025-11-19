@@ -1,5 +1,5 @@
 // frontend/src/pages/Orders.js
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
@@ -28,16 +28,18 @@ const Orders = () => {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
+
+  // جديد: علامة "رسالة جديدة" في أعلى الشات
+  const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
+
   const limit = 20;
   const navigate = useNavigate();
 
-  // Refs
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
   const isFirstOpenRef = useRef(true);
 
-  // Image preview effect
   useEffect(() => {
     if (newImage) {
       const reader = new FileReader();
@@ -50,22 +52,39 @@ const Orders = () => {
     }
   }, [newImage]);
 
-  // دالة السكرول إلى الأسفل
   const scrollToBottom = useCallback(() => {
     if (chatContainerRef.current) {
-      const container = chatContainerRef.current;
-      container.scrollTop = container.scrollHeight;
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const container = chatContainerRef.current;
+          if (container) {
+            container.scrollTop = container.scrollHeight + 200;
+            setShowNewMessageBanner(false);
+          }
+        }, 50);
+      });
     }
   }, []);
 
-  // Reset first open flag when chat closes
+  // كشف إذا كان المستخدم في الأسفل
+  const isAtBottom = () => {
+    if (!chatContainerRef.current) return true;
+    const c = chatContainerRef.current;
+    return c.scrollHeight - c.scrollTop - c.clientHeight < 150;
+  };
+
+  const handleChatScroll = () => {
+    if (isAtBottom()) {
+      setShowNewMessageBanner(false);
+    }
+  };
+
   useEffect(() => {
     if (!isChatManuallyOpened) {
       isFirstOpenRef.current = true;
     }
   }, [isChatManuallyOpened]);
 
-  // Socket authentication & connection management
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -110,7 +129,6 @@ const Orders = () => {
     }
   }, [navigate]);
 
-  // Fetch orders
   const fetchOrders = useCallback(() => {
     setLoading(true);
     const token = localStorage.getItem('token');
@@ -132,13 +150,11 @@ const Orders = () => {
     params.append('page', page);
     params.append('limit', limit);
     if (params.toString()) url += `?${params.toString()}`;
-
     axios
       .get(url, {
         headers: { Authorization: `Bearer ${token}` },
       })
       .then(res => {
-        console.log('Fetched orders:', res.data);
         const fetchedOrders = res.data.orders || [];
         setOrders(fetchedOrders.map(order => ({
           ...order,
@@ -151,7 +167,6 @@ const Orders = () => {
         setError(null);
       })
       .catch(err => {
-        console.error('Fetch orders error:', err);
         const errorMessage = err.response?.data?.message || 'خطأ في جلب الطلبات: ' + err.message;
         setError(errorMessage);
         if (err.response?.status === 401) {
@@ -171,59 +186,35 @@ const Orders = () => {
     fetchOrders();
   }, [fetchOrders]);
 
-  // Global Socket Listeners
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
     const userRole = getUserRole();
 
-    const handleNewMessage = (message) => {
-      const orderId = message.orderId;
-      if (message.from !== userRole) {
-        setOrders(prevOrders =>
-          prevOrders.map(o =>
-            o._id === orderId
-              ? { ...o, unreadCount: (o.unreadCount || 0) + 1 }
-              : o
-          )
-        );
-      }
-      if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
-        setSelectedOrderForMessages(prev => {
-          const exists = prev.messages?.some(m => m._id === message._id);
-          if (exists) return prev;
-          return {
-            ...prev,
-            messages: [...(prev.messages || []), message],
-          };
-        });
-        setTimeout(scrollToBottom, 100);
-      }
-      if (!isChatManuallyOpened && message.from !== userRole) {
-        setShowFloatingChatButton(true);
-      }
-    };
-
-    const handleMessagesUpdated = (data) => {
-      const { orderId, messages } = data;
-      const unreadCount = messages.filter(msg => !msg.isRead && msg.from !== userRole).length;
-      setOrders(prev =>
-        prev.map(o => (o._id === orderId ? { ...o, unreadCount, messages } : o))
-      );
+    const handleMessagesUpdated = ({ orderId, messages }) => {
+      const unreadCount = messages.filter(msg => msg.from !== userRole && !msg.isRead).length;
+      setOrders(prev => prev.map(o =>
+        o._id === orderId ? { ...o, messages, unreadCount } : o
+      ));
       if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => ({
           ...prev,
           messages: messages || [],
-          unreadCount,
+          unreadCount: 0
         }));
-        setTimeout(scrollToBottom, 100);
+
+        if (!isAtBottom()) {
+          setShowNewMessageBanner(true);
+        } else {
+          scrollToBottom();
+        }
       }
     };
 
     const handleUnreadUpdate = ({ orderId, unreadCount }) => {
-      setOrders(prev =>
-        prev.map(o => (o._id === orderId ? { ...o, unreadCount } : o))
-      );
+      setOrders(prev => prev.map(o =>
+        o._id === orderId ? { ...o, unreadCount } : o
+      ));
       if (selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => ({ ...prev, unreadCount }));
       }
@@ -232,18 +223,15 @@ const Orders = () => {
       }
     };
 
-    socket.on('newMessage', handleNewMessage);
     socket.on('messagesUpdated', handleMessagesUpdated);
     socket.on('unreadUpdate', handleUnreadUpdate);
 
     return () => {
-      socket.off('newMessage', handleNewMessage);
       socket.off('messagesUpdated', handleMessagesUpdated);
       socket.off('unreadUpdate', handleUnreadUpdate);
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
 
-  // Chat-specific socket handling
   useEffect(() => {
     if (!isChatManuallyOpened || !selectedOrderForMessages || !socketRef.current || selectedOrderForMessages.isGrouped) {
       if (currentOrderIdRef.current && socketRef.current) {
@@ -255,7 +243,6 @@ const Orders = () => {
     const orderId = selectedOrderForMessages._id;
     currentOrderIdRef.current = orderId;
     socketRef.current.emit('joinOrder', orderId);
-
     const token = localStorage.getItem('token');
     axios
       .post(
@@ -265,9 +252,7 @@ const Orders = () => {
       )
       .then(res => {
         const updatedOrder = res.data.order;
-        setOrders(prevOrders =>
-          prevOrders.map(o => (o._id === orderId ? updatedOrder : o))
-        );
+        setOrders(prevOrders => prevOrders.map(o => (o._id === orderId ? updatedOrder : o)));
         setSelectedOrderForMessages({
           ...updatedOrder,
           messages: updatedOrder.messages || [],
@@ -279,7 +264,7 @@ const Orders = () => {
       .catch(console.error);
 
     if (isFirstOpenRef.current) {
-      setTimeout(scrollToBottom, 100);
+      scrollToBottom();
       isFirstOpenRef.current = false;
     }
 
@@ -289,7 +274,13 @@ const Orders = () => {
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
 
-  // Delete order
+  // تمرير تلقائي عند تغيير الرسائل
+  useLayoutEffect(() => {
+    if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
+      scrollToBottom();
+    }
+  }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened]);
+
   const handleDeleteOrder = (id) => {
     if (!window.confirm('هل تريد حذف هذا الطلب؟')) return;
     const token = localStorage.getItem('token');
@@ -320,7 +311,6 @@ const Orders = () => {
       });
   };
 
-  // Update status
   const handleUpdateStatus = (id, status) => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -352,7 +342,6 @@ const Orders = () => {
       });
   };
 
-  // Edit order
   const handleEditOrder = (order) => {
     setEditOrder(order);
     setEditForm({ quantity: order.quantity || 1, address: order.address || '' });
@@ -391,19 +380,17 @@ const Orders = () => {
       });
   };
 
-  // Media handlers
   const openMedia = (media) => {
     if (media) {
       setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${media}`, type: 'image' });
     }
   };
+
   const closeMedia = () => setSelectedMedia(null);
 
-  // Group orders
   const groupOrders = useCallback((ordersList, role) => {
     if (role === 'customer') return ordersList;
     const grouped = {};
-    let totalUnreadInGroup = 0;
     ordersList.forEach(order => {
       const key = `${order.product?._id || order.productName}-${order.user._id}-${order.address}`;
       if (!grouped[key]) {
@@ -423,7 +410,6 @@ const Orders = () => {
         grouped[key].selectedImages.add(order.selectedImage);
       }
       grouped[key].unreadCount += (order.unreadCount || 0);
-      totalUnreadInGroup += (order.unreadCount || 0);
     });
     return Object.values(grouped).map(group => ({
       ...group,
@@ -433,7 +419,6 @@ const Orders = () => {
     }));
   }, []);
 
-  // Export to Word
   const exportToWord = async () => {
     try {
       const token = localStorage.getItem('token');
@@ -508,7 +493,6 @@ const Orders = () => {
     }
   };
 
-  // Send message handler
   const handleSendMessage = async (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -526,7 +510,7 @@ const Orders = () => {
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
     try {
-      const res = await axios.post(
+      await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
         formData,
         {
@@ -536,22 +520,17 @@ const Orders = () => {
           },
         }
       );
-      setSelectedOrderForMessages(prev => ({
-        ...prev,
-        messages: res.data.order.messages || [],
-      }));
       setNewMessage('');
       setNewImage(null);
       setNewImagePreview(null);
       setError(null);
-      setTimeout(scrollToBottom, 100);
+      scrollToBottom();
     } catch (err) {
       const errorMessage = err.response?.data?.message || 'خطأ في إرسال الرسالة';
       setError(errorMessage);
     }
   };
 
-  // Messages modal open/close
   const openMessages = (order) => {
     if (order.isGrouped) {
       alert('الشات متاح فقط للطلبات الفردية');
@@ -568,6 +547,7 @@ const Orders = () => {
     });
     setShowFloatingChatButton(false);
     setIsChatManuallyOpened(true);
+    setShowNewMessageBanner(false);
     isFirstOpenRef.current = true;
   };
 
@@ -576,11 +556,11 @@ const Orders = () => {
     setNewMessage('');
     setNewImage(null);
     setNewImagePreview(null);
-    setShowFloatingChatButton(true);
     setIsChatManuallyOpened(false);
+    setShowNewMessageBanner(false);
+    setShowFloatingChatButton(orders.some(o => (o.unreadCount || 0) > 0));
   };
 
-  // User role getter
   const getUserRole = () => {
     const token = localStorage.getItem('token');
     if (token) {
@@ -610,14 +590,12 @@ const Orders = () => {
       <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold mb-8 text-center bg-clip-text text-transparent bg-gradient-to-r from-red-400 to-red-600 drop-shadow-lg">
         قائمة الطلبات
       </h1>
-
       {error && (
         <div className="w-full max-w-4xl bg-red-900/90 text-white p-4 rounded-2xl mb-6 text-center font-medium shadow-2xl flex justify-between items-center">
           {error}
           <button onClick={() => setError(null)} className="text-xl font-bold">×</button>
         </div>
       )}
-
       {userRole !== 'customer' && (
         <div className="w-full max-w-7xl mb-8 bg-[#242526] p-6 rounded-2xl shadow-2xl border border-gray-700">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
@@ -646,7 +624,6 @@ const Orders = () => {
           </div>
         </div>
       )}
-
       {loading && <p className="text-2xl text-gray-400 py-12">جاري التحميل...</p>}
       {!loading && displayOrders.length === 0 && <p className="text-2xl text-gray-400 py-12">لا توجد طلبات حالياً.</p>}
       {!loading && displayOrders.length > 0 && (
@@ -738,7 +715,6 @@ const Orders = () => {
           </table>
         </div>
       )}
-
       {!loading && total > limit && (
         <div className="flex justify-center items-center gap-6 mt-8">
           <button onClick={() => setPage(prev => Math.max(1, prev - 1))} disabled={page === 1} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg">السابق</button>
@@ -746,7 +722,6 @@ const Orders = () => {
           <button onClick={() => setPage(prev => prev + 1)} disabled={page * limit >= total} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg">التالي</button>
         </div>
       )}
-
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <div className="fixed bottom-6 right-6 z-50">
           <button
@@ -767,7 +742,6 @@ const Orders = () => {
           </button>
         </div>
       )}
-
       {editOrder && !editOrder.isGrouped && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
           <div className="bg-[#242526] p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-md">
@@ -783,14 +757,33 @@ const Orders = () => {
           </div>
         </div>
       )}
-
       {selectedOrderForMessages && isChatManuallyOpened && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
             <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
               الرسائل للطلب #{selectedOrderForMessages.orderNumber}
             </h2>
-            <div ref={chatContainerRef} className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner">
+
+            {/* علامة "رسالة جديدة" */}
+            {showNewMessageBanner && (
+              <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-50">
+                <button
+                  onClick={scrollToBottom}
+                  className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition"
+                >
+                  رسالة جديدة
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+                  </svg>
+                </button>
+              </div>
+            )}
+
+            <div
+              ref={chatContainerRef}
+              onScroll={handleChatScroll}
+              className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner"
+            >
               {selectedOrderForMessages.messages && selectedOrderForMessages.messages.length > 0 ? (
                 <div className="space-y-4">
                   {selectedOrderForMessages.messages.map((msg, index) => {
@@ -830,6 +823,7 @@ const Orders = () => {
                 <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
               )}
             </div>
+
             {(userRole === 'vendor' || userRole === 'customer') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
                 <textarea placeholder="اكتب رسالتك هنا..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" rows="4" />
@@ -851,7 +845,6 @@ const Orders = () => {
           </div>
         </div>
       )}
-
       {selectedMedia && (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl max-h-full" onClick={(e) => e.stopPropagation()}>
