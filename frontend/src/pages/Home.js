@@ -20,7 +20,6 @@ const Home = () => {
   const [error, setError] = useState('');
   const [previousOrders, setPreviousOrders] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
   // Chat states
   const [orders, setOrders] = useState([]);
   const [selectedOrderForMessages, setSelectedOrderForMessages] = useState(null);
@@ -29,12 +28,10 @@ const Home = () => {
   const [newImagePreview, setNewImagePreview] = useState(null);
   const [isChatManuallyOpened, setIsChatManuallyOpened] = useState(false);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
-
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
   const isFirstOpenRef = useRef(true);
-
   const navigate = useNavigate();
 
   // Image preview
@@ -71,12 +68,12 @@ const Home = () => {
       const sorted = [...approved].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
       setProducts(sorted);
       setFilteredProducts(sorted);
-
       const indexes = {};
       const types = {};
       sorted.forEach(p => {
         indexes[p._id] = 0;
-        types[p._id] = p.videos?.length > 0 ? 'video' : 'image';
+        const hasVideos = p.videos && p.videos.length > 0;
+        types[p._id] = hasVideos ? 'video' : 'image';
       });
       setCurrentMediaIndex(indexes);
       setCurrentMediaType(types);
@@ -94,20 +91,16 @@ const Home = () => {
     const token = localStorage.getItem('token');
     const role = localStorage.getItem('role');
     const userId = localStorage.getItem('userId');
-
     if (!token || !['admin', 'vendor', 'customer'].includes(role)) {
       setError('غير مصرح: يرجى تسجيل الدخول');
       navigate('/login');
       return;
     }
-
     fetchProducts();
-
     if (role === 'customer') {
       const saved = localStorage.getItem('cart');
       if (saved) setCart(JSON.parse(saved));
     }
-
     if (role === 'customer' && userId) {
       axios.get(`${process.env.REACT_APP_API_URL}/api/orders/user/${userId}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -119,21 +112,17 @@ const Home = () => {
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
-
     try {
       const payload = JSON.parse(atob(token.split('.')[1]));
       socketRef.current = io(process.env.REACT_APP_API_URL, { autoConnect: false });
       const socket = socketRef.current;
-
       socket.connect();
       socket.emit('authenticate', { userId: payload.id, role: payload.role });
-
       socket.on('connect', () => {
         console.log('Socket connected');
         fetchProducts();
         if (currentOrderIdRef.current) socket.emit('joinOrder', currentOrderIdRef.current);
       });
-
       socket.on('productUpdated', (updatedProduct) => {
         setProducts(prev => {
           const exists = prev.some(p => p._id === updatedProduct._id);
@@ -159,12 +148,10 @@ const Home = () => {
           return list.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
         });
       });
-
       socket.on('productDeleted', ({ _id }) => {
         setProducts(prev => prev.filter(p => p._id !== _id));
         setFilteredProducts(prev => prev.filter(p => p._id !== _id));
       });
-
       return () => socket.disconnect();
     } catch (e) {
       localStorage.clear();
@@ -196,9 +183,7 @@ const Home = () => {
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
-
     const userRole = getUserRole();
-
     const handleNewMessage = (message) => {
       const orderId = message.orderId;
       if (message.from !== userRole) {
@@ -215,7 +200,6 @@ const Home = () => {
         setShowFloatingChatButton(true);
       }
     };
-
     socket.on('newMessage', handleNewMessage);
     socket.on('messagesUpdated', ({ orderId, messages }) => {
       const unreadCount = messages.filter(m => !m.isRead && m.from !== userRole).length;
@@ -225,12 +209,10 @@ const Home = () => {
         setTimeout(scrollToBottom, 100);
       }
     });
-
     socket.on('unreadUpdate', ({ orderId, unreadCount }) => {
       setOrders(prev => prev.map(o => o._id === orderId ? { ...o, unreadCount } : o));
       if (unreadCount > 0 && !isChatManuallyOpened) setShowFloatingChatButton(true);
     });
-
     return () => {
       socket.off('newMessage');
       socket.off('messagesUpdated');
@@ -247,11 +229,9 @@ const Home = () => {
       }
       return;
     }
-
     const orderId = selectedOrderForMessages._id;
     currentOrderIdRef.current = orderId;
     socketRef.current.emit('joinOrder', orderId);
-
     const token = localStorage.getItem('token');
     axios.post(`${process.env.REACT_APP_API_URL}/api/orders/${orderId}/markRead`, {}, {
       headers: { Authorization: `Bearer ${token}` }
@@ -259,12 +239,10 @@ const Home = () => {
       setOrders(prev => prev.map(o => o._id === orderId ? res.data.order : o));
       setSelectedOrderForMessages({ ...res.data.order, unreadCount: 0 });
     }).catch(() => {});
-
     if (isFirstOpenRef.current) {
       setTimeout(scrollToBottom, 100);
       isFirstOpenRef.current = false;
     }
-
     return () => {
       socketRef.current.emit('leaveOrder', orderId);
       currentOrderIdRef.current = null;
@@ -276,11 +254,9 @@ const Home = () => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
-
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
-
     try {
       const res = await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
@@ -352,13 +328,14 @@ const Home = () => {
 
   // Add to cart
   const addToCart = (product) => {
-    if (currentMediaType[product._id] === 'video') {
+    const currentIdx = currentMediaIndex[product._id] || 0;
+    const videosCount = product.videos?.length || 0;
+    if (currentIdx < videosCount) {
       alert('اختر صورة أولاً');
       return;
     }
-    const imgIndex = (currentMediaIndex[product._id] || 0) - (product.videos?.length || 0);
+    const imgIndex = currentIdx - videosCount;
     const selectedImage = product.images[imgIndex] || 'placeholder.jpg';
-
     setCart(prev => {
       const exists = prev.find(i => i.product._id === product._id && i.selectedImage === selectedImage);
       if (exists) {
@@ -367,7 +344,6 @@ const Home = () => {
       }
       return [...prev, { product, quantity: 1, selectedImage }];
     });
-
     setShowAddedToCart(true);
     setTimeout(() => setShowAddedToCart(false), 1500);
   };
@@ -387,9 +363,7 @@ const Home = () => {
     const token = localStorage.getItem('token');
     const userId = localStorage.getItem('userId');
     if (!token || !userId) return navigate('/login');
-
     if (previousOrders.length > 0 && !window.confirm('لقد طلبت سابقًا، هل تريد الطلب مجددًا؟')) return;
-
     setIsSubmitting(true);
     const promises = cart.map(item => axios.post(`${process.env.REACT_APP_API_URL}/api/orders`, {
       product: item.product._id,
@@ -399,7 +373,6 @@ const Home = () => {
       address: orderForm.address,
       selectedImage: item.selectedImage
     }, { headers: { Authorization: `Bearer ${token}` }}));
-
     Promise.all(promises)
       .then(() => {
         alert('تم الطلب بنجاح!');
@@ -416,40 +389,70 @@ const Home = () => {
       .finally(() => setIsSubmitting(false));
   };
 
-  // Media navigation
-  const openMedia = (file, type) => setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
+  // Media functions
+  const openMedia = (file, type) => {
+    setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
+  };
+
   const closeMedia = () => setSelectedMedia(null);
 
   const handlePrevMedia = (id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
+    if (total <= 1) return;
     setCurrentMediaIndex(prev => {
       const next = (prev[id] - 1 + total) % total;
-      setCurrentMediaType(t => ({ ...t, [id]: next < (p.videos?.length || 0) ? 'video' : 'image' }));
+      setCurrentMediaType(t => ({
+        ...t,
+        [id]: next < (p.videos?.length || 0) ? 'video' : 'image'
+      }));
       return { ...prev, [id]: next };
     });
   };
 
   const handleNextMedia = (id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
+    if (total <= 1) return;
     setCurrentMediaIndex(prev => {
       const next = (prev[id] + 1) % total;
-      setCurrentMediaType(t => ({ ...t, [id]: next < (p.videos?.length || 0) ? 'video' : 'image' }));
+      setCurrentMediaType(t => ({
+        ...t,
+        [id]: next < (p.videos?.length || 0) ? 'video' : 'image'
+      }));
       return { ...prev, [id]: next };
     });
   };
 
-  const selectMediaIndex = (id, idx) => {
+  const selectMediaIndex = (id, idx, videosLength) => {
     setCurrentMediaIndex(prev => ({ ...prev, [id]: idx }));
     setCurrentMediaType(prev => ({
       ...prev,
-      [id]: idx < (products.find(p => p._id === id)?.videos?.length || 0) ? 'video' : 'image'
+      [id]: idx < videosLength ? 'video' : 'image'
     }));
   };
 
-  const getCurrentMedia = (p) => {
-    const idx = currentMediaIndex[p._id] || 0;
-    if (idx < (p.videos?.length || 0)) return { type: 'video', file: p.videos[idx] };
-    return { type: 'image', file: p.images[idx - (p.videos?.length || 0)] };
+  const getCurrentMediaInfo = (product) => {
+    const idx = currentMediaIndex[product._id] || 0;
+    const videosLength = product.videos?.length || 0;
+    const imagesLength = product.images?.length || 0;
+    const total = videosLength + imagesLength;
+    if (total === 0) return { type: 'image', file: 'placeholder.jpg' };
+    if (idx < videosLength) {
+      return { type: 'video', file: product.videos[idx] };
+    } else {
+      const imageIndex = idx - videosLength;
+      if (imageIndex < imagesLength) {
+        return { type: 'image', file: product.images[imageIndex] };
+      } else {
+        return { type: 'image', file: product.images[0] };
+      }
+    }
+  };
+
+  const getAllMedia = (product) => {
+    return [
+      ...(product.videos || []).map(v => ({ type: 'video', file: v })),
+      ...(product.images || []).map(i => ({ type: 'image', file: i }))
+    ];
   };
 
   const totalUnread = orders.reduce((a, o) => a + (o.unreadCount || 0), 0);
@@ -485,26 +488,63 @@ const Home = () => {
             <p className="col-span-full text-center text-slate-400 text-xl">لا توجد منتجات...</p>
           ) : (
             filteredProducts.map(product => {
-              const current = getCurrentMedia(product);
-              const allMedia = [...(product.videos || []), ...(product.images || [])];
+              const currentMedia = getCurrentMediaInfo(product);
+              const allMedia = getAllMedia(product);
               const currentIdx = currentMediaIndex[product._id] || 0;
+              const videosLength = product.videos?.length || 0;
 
               return (
                 <div key={product._id} className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden">
-                  <div className="relative aspect-square bg-slate-800 cursor-pointer" onClick={() => openMedia(current.file, current.type)}>
-                    {current.type === 'video' ? (
-                      <video src={`${process.env.REACT_APP_API_URL}/Uploads/${current.file}`} className="w-full h-full object-contain" poster={product.images?.[0] ? `${process.env.REACT_APP_API_URL}/Uploads/${product.images[0]}` : undefined} muted />
+                  <div
+                    className="relative aspect-square bg-slate-800 cursor-pointer overflow-hidden group"
+                    onClick={() => openMedia(currentMedia.file, currentMedia.type)}
+                  >
+                    {currentMedia.type === 'video' ? (
+                      <video
+                        src={`${process.env.REACT_APP_API_URL}/Uploads/${currentMedia.file}`}
+                        className="w-full h-full object-contain"
+                        controls
+                        muted
+                        playsInline
+                        poster={product.images?.[0] ? `${process.env.REACT_APP_API_URL}/Uploads/${product.images[0]}` : undefined}
+                      />
                     ) : (
-                      <img src={`${process.env.REACT_APP_API_URL}/Uploads/${current.file}`} alt={product.name} className="w-full h-full object-contain" loading="lazy" />
+                      <img
+                        src={`${process.env.REACT_APP_API_URL}/Uploads/${currentMedia.file}`}
+                        alt={product.name}
+                        className="w-full h-full object-contain transition-transform group-hover:scale-105"
+                        loading="lazy"
+                      />
                     )}
+
                     {allMedia.length > 1 && (
-                      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-3">
-                        <button onClick={e => { e.stopPropagation(); handlePrevMedia(product._id, product); }} className="bg-black/60 p-2 rounded-full">
-                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
+                      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-3 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handlePrevMedia(product._id, product); }}
+                          className="bg-black/70 p-2 rounded-full hover:bg-black/90"
+                        >
+                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                          </svg>
                         </button>
-                        <button onClick={e => { e.stopPropagation(); handleNextMedia(product._id, product); }} className="bg-black/60 p-2 rounded-full">
-                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleNextMedia(product._id, product); }}
+                          className="bg-black/70 p-2 rounded-full hover:bg-black/90"
+                        >
+                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                          </svg>
                         </button>
+                      </div>
+                    )}
+
+                    {currentMedia.type === 'video' && (
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <div className="bg-black/50 p-4 rounded-full">
+                          <svg className="w-12 h-12" fill="white" viewBox="0 0 24 24">
+                            <path d="M8 5v14l11-7L8 5z"/>
+                          </svg>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -513,13 +553,34 @@ const Home = () => {
                     <div className="p-3 bg-slate-800">
                       <div className="flex justify-center gap-2 flex-wrap">
                         {allMedia.map((media, i) => {
-                          const isVideo = i < (product.videos?.length || 0);
-                          const thumb = isVideo ? product.images?.[0] : media;
+                          const isVideo = media.type === 'video';
+                          const thumb = isVideo
+                            ? (product.images?.[0] || 'placeholder.jpg')
+                            : media.file;
                           return (
-                            <button key={i} onClick={e => { e.stopPropagation(); selectMediaIndex(product._id, i); }}
-                              className={`w-16 h-16 rounded-lg border-2 overflow-hidden ${currentIdx === i ? 'border-red-500' : 'border-slate-600'}`}>
-                              {thumb ? <img src={`${process.env.REACT_APP_API_URL}/Uploads/${thumb}`} className="w-full h-full object-cover" loading="lazy" /> : <div className="bg-slate-700 flex items-center justify-center"><svg className="w-8 h-8" fill="white" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5z"/></svg></div>}
-                              {isVideo && <div className="absolute inset-0 bg-black/50 flex items-center justify-center"><svg className="w-10 h-10" fill="white" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5z"/></svg></div>}
+                            <button
+                              key={i}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                selectMediaIndex(product._id, i, videosLength);
+                              }}
+                              className={`relative w-16 h-16 rounded-lg border-2 overflow-hidden transition-all ${
+                                currentIdx === i ? 'border-red-500 scale-110' : 'border-slate-600'
+                              }`}
+                            >
+                              <img
+                                src={`${process.env.REACT_APP_API_URL}/Uploads/${thumb}`}
+                                alt=""
+                                className="w-full h-full object-cover"
+                                loading="lazy"
+                              />
+                              {isVideo && (
+                                <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                                  <svg className="w-8 h-8" fill="white" viewBox="0 0 24 24">
+                                    <path d="M8 5v14l11-7L8 5z"/>
+                                  </svg>
+                                </div>
+                              )}
                             </button>
                           );
                         })}
@@ -538,7 +599,7 @@ const Home = () => {
                       <p>المصنع: {product.manufacturer}</p>
                     </div>
                     {userRole === 'customer' && (
-                      <button onClick={() => addToCart(product)} className="w-full mt-4 py-3 rounded-xl bg-red-600 text-white font-bold">
+                      <button onClick={() => addToCart(product)} className="w-full mt-4 py-3 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 transition">
                         إضافة إلى السلة
                       </button>
                     )}
@@ -552,15 +613,17 @@ const Home = () => {
 
       {/* Floating Cart */}
       {userRole === 'customer' && (
-        <button onClick={() => setShowCartModal(true)} className="fixed bottom-6 left-6 z-50 w-16 h-16 bg-emerald-600 rounded-full shadow-lg flex items-center justify-center">
-          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
+        <button onClick={() => setShowCartModal(true)} className="fixed bottom-6 left-6 z-50 w-16 h-16 bg-emerald-600 rounded-full shadow-lg flex items-center justify-center hover:scale-110 transition">
+          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
+          </svg>
           {cartItemsCount > 0 && <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full w-7 h-7 flex items-center justify-center">{cartItemsCount > 99 ? '99+' : cartItemsCount}</span>}
         </button>
       )}
 
       {/* Toast */}
       {showAddedToCart && (
-        <div className="fixed top-6 right-6 bg-red-600 text-white px-5 py-3 rounded-full z-50">تمت الإضافة</div>
+        <div className="fixed top-6 right-6 bg-red-600 text-white px-5 py-3 rounded-full z-50 animate-pulse">تمت الإضافة</div>
       )}
 
       {/* Modals */}
@@ -578,15 +641,15 @@ const Home = () => {
                       <p className="text-sm text-slate-400">{item.product.price} جنيه</p>
                     </div>
                     <input type="number" min="1" value={item.quantity} onChange={e => updateCartQuantity(item.product._id, item.selectedImage, +e.target.value)} className="w-16 p-2 bg-slate-700 rounded text-center" />
-                    <button onClick={() => removeFromCart(item.product._id, item.selectedImage)} className="text-red-400">×</button>
+                    <button onClick={() => removeFromCart(item.product._id, item.selectedImage)} className="text-red-400 hover:text-red-300">×</button>
                   </div>
                 ))}
               </div>
             )}
             {cart.length > 0 && (
               <div className="flex gap-3 mt-6">
-                <button onClick={() => { setShowCartModal(false); setShowOrderForm(true); }} className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl">طلب</button>
-                <button onClick={() => setShowCartModal(false)} className="flex-1 py-3 bg-gray-700 text-white font-bold rounded-xl">إغلاق</button>
+                <button onClick={() => { setShowCartModal(false); setShowOrderForm(true); }} className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700">طلب</button>
+                <button onClick={() => setShowCartModal(false)} className="flex-1 py-3 bg-gray-700 text-white font-bold rounded-xl hover:bg-gray-600">إغلاق</button>
               </div>
             )}
           </div>
@@ -596,12 +659,12 @@ const Home = () => {
       {showOrderForm && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={() => setShowOrderForm(false)}>
           <div className="bg-slate-900 p-8 rounded-3xl max-w-md w-full" onClick={e => e.stopPropagation()}>
-            <input type="text" placeholder="العنوان" value={orderForm.address} onChange={e => setOrderForm({ address: e.target.value })} className="w-full p-4 mb-6 bg-slate-800 border border-slate-600 rounded-xl text-white" />
+            <input type="text" placeholder="العنوان" value={orderForm.address} onChange={e => setOrderForm({ address: e.target.value })} className="w-full p-4 mb-6 bg-slate-800 border border-slate-600 rounded-xl text-white placeholder:text-slate-400 focus:border-red-500 focus:outline-none" />
             <div className="flex gap-3">
-              <button onClick={handleOrderSubmit} disabled={isSubmitting} className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl disabled:opacity-70">
+              <button onClick={handleOrderSubmit} disabled={isSubmitting} className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl disabled:opacity-70 hover:bg-red-700 disabled:hover:bg-red-600">
                 {isSubmitting ? 'جاري...' : 'إرسال'}
               </button>
-              <button onClick={() => setShowOrderForm(false)} className="flex-1 py-3 bg-gray-700 text-white font-bold rounded-xl">إلغاء</button>
+              <button onClick={() => setShowOrderForm(false)} className="flex-1 py-3 bg-gray-700 text-white font-bold rounded-xl hover:bg-gray-600">إلغاء</button>
             </div>
           </div>
         </div>
@@ -613,24 +676,25 @@ const Home = () => {
             {selectedMedia.type === 'image' ? (
               <img src={selectedMedia.url} className="max-w-full max-h-screen rounded-2xl" alt="" />
             ) : (
-              <video src={selectedMedia.url} controls autoPlay className="max-w-full max-h-screen rounded-2xl" />
+              <video src={selectedMedia.url} controls autoPlay loop className="max-w-full max-h-screen rounded-2xl" />
             )}
-            <button onClick={closeMedia} className="absolute top-4 right-4 bg-red-600 text-white w-10 h-10 rounded-full">×</button>
+            <button onClick={closeMedia} className="absolute top-4 right-4 bg-red-600 text-white w-12 h-12 rounded-full text-2xl hover:bg-red-700 transition">×</button>
           </div>
         </div>
       )}
 
+      {/* Chat Modal */}
       {isChatManuallyOpened && selectedOrderForMessages && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-8 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col">
             <h2 className="text-2xl font-bold text-red-500 mb-6 text-right">طلب #{selectedOrderForMessages.orderNumber}</h2>
-            <div ref={chatContainerRef} className="flex-1 overflow-y-auto bg-[#3a3b3c] p-4 rounded-2xl mb-6">
+            <div ref={chatContainerRef} className="flex-1 overflow-y-auto bg-[#3a3b3c] p-4 rounded-2xl mb-6 space-y-4">
               {selectedOrderForMessages.messages?.length > 0 ? selectedOrderForMessages.messages.map(msg => {
                 const mine = msg.from === userRole;
                 return (
-                  <div key={msg._id} className={`flex ${mine ? 'justify-end' : 'justify-start'} mb-4`}>
+                  <div key={msg._id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                     <div className={`max-w-xs p-4 rounded-2xl ${mine ? 'bg-red-600' : 'bg-gray-700'}`}>
-                      {msg.text && <p>{msg.text}</p>}
+                      {msg.text && <p className="text-white">{msg.text}</p>}
                       {msg.image && <img src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`} className="mt-2 rounded-lg cursor-pointer max-w-full" onClick={() => openMedia(msg.image, 'image')} alt="" />}
                       <p className="text-xs opacity-70 mt-2">{new Date(msg.timestamp).toLocaleString('ar-EG')}</p>
                     </div>
@@ -639,20 +703,26 @@ const Home = () => {
               }) : <p className="text-center text-gray-400">لا توجد رسائل</p>}
             </div>
             <form onSubmit={handleSendMessage} className="space-y-4">
-              <textarea placeholder="اكتب رسالتك..." value={newMessage} onChange={e => setNewMessage(e.target.value)} className="w-full p-4 bg-[#3a3b3c] text-white rounded-xl border border-gray-600 resize-none" rows="3" />
-              <input type="file" accept="image/*" onChange={e => setNewImage(e.target.files[0] || null)} className="text-sm" />
-              {newImagePreview && <img src={newImagePreview} className="w-24 h-24 object-cover rounded" alt="preview" />}
-              <button type="submit" className="w-full py-4 bg-red-600 text-white font-bold rounded-xl">إرسال</button>
+              <textarea placeholder="اكتب رسالتك..." value={newMessage} onChange={e => setNewMessage(e.target.value)} className="w-full p-4 bg-[#3a3b3c] text-white rounded-xl border border-gray-600 resize-none focus:border-red-500 focus:outline-none" rows="3" />
+              <input type="file" accept="image/*" onChange={e => setNewImage(e.target.files[0] || null)} className="text-sm text-gray-300" />
+              {newImagePreview && <img src={newImagePreview} className="w-24 h-24 object-cover rounded-lg" alt="preview" />}
+              <button type="submit" className="w-full py-4 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700 transition">إرسال</button>
             </form>
-            <button onClick={closeMessages} className="mt-4 py-4 bg-gray-700 text-white font-bold rounded-xl">إغلاق</button>
+            <button onClick={closeMessages} className="mt-4 py-4 bg-gray-700 text-white font-bold rounded-xl hover:bg-gray-600 transition">إغلاق</button>
           </div>
         </div>
       )}
 
+      {/* Floating Chat Button */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
-        <button onClick={() => openMessages(orders.find(o => o.unreadCount > 0 && !o.isGrouped) || orders[0])}
-          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-red-600 rounded-full shadow-lg flex items-center justify-center">
-          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+        <button
+          onClick={() => openMessages(orders.find(o => o.unreadCount > 0 && !o.isGrouped) || orders[0])}
+          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-red-600 rounded-full shadow-lg flex items-center justify-center hover:scale-110 transition animate-pulse"
+        >
+          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          </svg>
+          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full w-7 h-7 flex items-center justify-center animate-ping">{totalUnread > 99 ? '99+' : totalUnread}</span>
           <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full w-7 h-7 flex items-center justify-center">{totalUnread > 99 ? '99+' : totalUnread}</span>
         </button>
       )}
