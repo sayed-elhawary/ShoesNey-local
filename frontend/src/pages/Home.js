@@ -20,6 +20,7 @@ const Home = () => {
   const [error, setError] = useState('');
   const [previousOrders, setPreviousOrders] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
   // Chat states
   const [orders, setOrders] = useState([]);
   const [selectedOrderForMessages, setSelectedOrderForMessages] = useState(null);
@@ -28,6 +29,7 @@ const Home = () => {
   const [newImagePreview, setNewImagePreview] = useState(null);
   const [isChatManuallyOpened, setIsChatManuallyOpened] = useState(false);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
+
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
@@ -393,7 +395,6 @@ const Home = () => {
   const openMedia = (file, type) => {
     setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
   };
-
   const closeMedia = () => setSelectedMedia(null);
 
   const handlePrevMedia = (id, p) => {
@@ -483,6 +484,7 @@ const Home = () => {
           </div>
         </div>
 
+        {/* الكروت الجديدة - ارتفاع ثابت + زر في الأسفل دايمًا */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {filteredProducts.length === 0 ? (
             <p className="col-span-full text-center text-slate-400 text-xl">لا توجد منتجات...</p>
@@ -494,7 +496,8 @@ const Home = () => {
               const videosLength = product.videos?.length || 0;
 
               return (
-                <div key={product._id} className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden">
+                <div key={product._id} className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden flex flex-col h-full">
+                  {/* الصورة الرئيسية */}
                   <div
                     className="relative aspect-square bg-slate-800 cursor-pointer overflow-hidden group"
                     onClick={() => openMedia(currentMedia.file, currentMedia.type)}
@@ -516,69 +519,42 @@ const Home = () => {
                         loading="lazy"
                       />
                     )}
-
                     {allMedia.length > 1 && (
                       <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-3 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button
-                          onClick={(e) => { e.stopPropagation(); handlePrevMedia(product._id, product); }}
-                          className="bg-black/70 p-2 rounded-full hover:bg-black/90"
-                        >
-                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                          </svg>
+                        <button onClick={(e) => { e.stopPropagation(); handlePrevMedia(product._id, product); }} className="bg-black/70 p-2 rounded-full hover:bg-black/90">
+                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
                         </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); handleNextMedia(product._id, product); }}
-                          className="bg-black/70 p-2 rounded-full hover:bg-black/90"
-                        >
-                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                          </svg>
+                        <button onClick={(e) => { e.stopPropagation(); handleNextMedia(product._id, product); }} className="bg-black/70 p-2 rounded-full hover:bg-black/90">
+                          <svg className="w-6 h-6" fill="none" stroke="white" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
                         </button>
                       </div>
                     )}
-
                     {currentMedia.type === 'video' && (
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                         <div className="bg-black/50 p-4 rounded-full">
-                          <svg className="w-12 h-12" fill="white" viewBox="0 0 24 24">
-                            <path d="M8 5v14l11-7L8 5z"/>
-                          </svg>
+                          <svg className="w-12 h-12" fill="white" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5z"/></svg>
                         </div>
                       </div>
                     )}
                   </div>
 
+                  {/* الصور المصغرة */}
                   {allMedia.length > 1 && (
-                    <div className="p-3 bg-slate-800">
+                    <div className="p-3 bg-slate-800 border-t border-slate-700">
                       <div className="flex justify-center gap-2 flex-wrap">
                         {allMedia.map((media, i) => {
                           const isVideo = media.type === 'video';
-                          const thumb = isVideo
-                            ? (product.images?.[0] || 'placeholder.jpg')
-                            : media.file;
+                          const thumb = isVideo ? (product.images?.[0] || 'placeholder.jpg') : media.file;
                           return (
                             <button
                               key={i}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                selectMediaIndex(product._id, i, videosLength);
-                              }}
-                              className={`relative w-16 h-16 rounded-lg border-2 overflow-hidden transition-all ${
-                                currentIdx === i ? 'border-red-500 scale-110' : 'border-slate-600'
-                              }`}
+                              onClick={(e) => { e.stopPropagation(); selectMediaIndex(product._id, i, videosLength); }}
+                              className={`relative w-14 h-14 rounded-lg border-2 overflow-hidden transition-all ${currentIdx === i ? 'border-red-500 scale-110' : 'border-slate-600'}`}
                             >
-                              <img
-                                src={`${process.env.REACT_APP_API_URL}/Uploads/${thumb}`}
-                                alt=""
-                                className="w-full h-full object-cover"
-                                loading="lazy"
-                              />
+                              <img src={`${process.env.REACT_APP_API_URL}/Uploads/${thumb}`} alt="" className="w-full h-full object-cover" loading="lazy" />
                               {isVideo && (
                                 <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                                  <svg className="w-8 h-8" fill="white" viewBox="0 0 24 24">
-                                    <path d="M8 5v14l11-7L8 5z"/>
-                                  </svg>
+                                  <svg className="w-6 h-6" fill="white" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5z"/></svg>
                                 </div>
                               )}
                             </button>
@@ -588,18 +564,25 @@ const Home = () => {
                     </div>
                   )}
 
-                  <div className="p-5 text-right space-y-2">
-                    <h2 className="text-xl font-bold text-red-500">{product.name}</h2>
-                    <div className="text-sm text-slate-300 space-y-1">
-                      <p>التاجر: <Link to={`/vendors/${product.vendor?._id}/products`} className="text-red-400">{product.vendor?.name}</Link></p>
-                      <p>النوع: {product.type}</p>
-                      <p>سعر الكرتونة: {product.price} جنيه</p>
-                      <p>سعر الجوز: {(product.price / product.quantityPerCarton).toFixed(2)} جنيه</p>
-                      <p>الكرتونة: {product.quantityPerCarton} جوز</p>
-                      <p>المصنع: {product.manufacturer}</p>
+                  {/* المعلومات + الزر */}
+                  <div className="p-5 text-right space-y-3 flex-1 flex flex-col justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-red-500 line-clamp-2">{product.name}</h2>
+                      <div className="text-sm text-slate-300 space-y-1 mt-3">
+                        <p>التاجر: <Link to={`/vendors/${product.vendor?._id}/products`} className="text-red-400 hover:underline">{product.vendor?.name || 'غير معروف'}</Link></p>
+                        <p>النوع: {product.type}</p>
+                        <p>سعر الكرتونة: <span className="font-bold">{product.price}</span> جنيه</p>
+                        <p>سعر الجوز: <span className="font-bold text-green-400">{(product.price / product.quantityPerCarton).toFixed(2)}</span> جنيه</p>
+                        <p>الكرتونة: {product.quantityPerCarton} جوز</p>
+                        <p>المصنع: {product.manufacturer}</p>
+                      </div>
                     </div>
+
                     {userRole === 'customer' && (
-                      <button onClick={() => addToCart(product)} className="w-full mt-4 py-3 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 transition">
+                      <button
+                        onClick={() => addToCart(product)}
+                        className="w-full mt-4 py-3 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 transition shadow-lg"
+                      >
                         إضافة إلى السلة
                       </button>
                     )}
@@ -615,7 +598,7 @@ const Home = () => {
       {userRole === 'customer' && (
         <button onClick={() => setShowCartModal(true)} className="fixed bottom-6 left-6 z-50 w-16 h-16 bg-emerald-600 rounded-full shadow-lg flex items-center justify-center hover:scale-110 transition">
           <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 01" />
           </svg>
           {cartItemsCount > 0 && <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs rounded-full w-7 h-7 flex items-center justify-center">{cartItemsCount > 99 ? '99+' : cartItemsCount}</span>}
         </button>
@@ -626,7 +609,7 @@ const Home = () => {
         <div className="fixed top-6 right-6 bg-red-600 text-white px-5 py-3 rounded-full z-50 animate-pulse">تمت الإضافة</div>
       )}
 
-      {/* Modals */}
+      {/* Cart Modal */}
       {showCartModal && userRole === 'customer' && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={() => setShowCartModal(false)}>
           <div className="bg-slate-900 p-8 rounded-3xl max-w-lg w-full" onClick={e => e.stopPropagation()}>
@@ -656,6 +639,7 @@ const Home = () => {
         </div>
       )}
 
+      {/* Order Form Modal */}
       {showOrderForm && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4" onClick={() => setShowOrderForm(false)}>
           <div className="bg-slate-900 p-8 rounded-3xl max-w-md w-full" onClick={e => e.stopPropagation()}>
@@ -670,6 +654,7 @@ const Home = () => {
         </div>
       )}
 
+      {/* Fullscreen Media Modal */}
       {selectedMedia && (
         <div className="fixed inset-0 bg-black/90 z-50 flex items-center justify-center p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl max-h-screen" onClick={e => e.stopPropagation()}>
