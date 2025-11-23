@@ -20,7 +20,6 @@ const Home = () => {
   const [error, setError] = useState('');
   const [previousOrders, setPreviousOrders] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
   // Chat states
   const [orders, setOrders] = useState([]);
   const [selectedOrderForMessages, setSelectedOrderForMessages] = useState(null);
@@ -29,7 +28,6 @@ const Home = () => {
   const [newImagePreview, setNewImagePreview] = useState(null);
   const [isChatManuallyOpened, setIsChatManuallyOpened] = useState(false);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
-
   // جديد: علامة "رسالة جديدة" زي الواتساب
   const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
 
@@ -37,7 +35,7 @@ const Home = () => {
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
   const isFirstOpenRef = useRef(true);
-
+  const pollingIntervalRef = useRef(null); // ← جديد: لتحديث الرسائل كل 3 ثواني
   const navigate = useNavigate();
 
   // Image preview
@@ -187,14 +185,20 @@ const Home = () => {
     }
   }, [navigate, fetchProducts, filterType, priceRange]);
 
-  // Fetch unread orders
+  // دالة جلب الطلبات التي بها رسائل غير مقروءة (تُستخدم في البولينج والسوكت)
   const fetchUnreadOrders = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
+
     axios.get(`${process.env.REACT_APP_API_URL}/api/orders?unreadOnly=true`, {
       headers: { Authorization: `Bearer ${token}` },
     }).then(res => {
-      setOrders(res.data.orders || []);
+      const newOrders = res.data.orders || [];
+      setOrders(newOrders);
+
+      // تحديث ظهور أيقونة الشات بناءً على وجود رسائل غير مقروءة
+      const hasUnread = newOrders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
+      setShowFloatingChatButton(hasUnread);
     }).catch(err => {
       if (err.response?.status === 401) {
         localStorage.clear();
@@ -203,11 +207,28 @@ const Home = () => {
     });
   }, [navigate]);
 
+  // البولينج كل 3 ثواني لتحديث عدد الرسائل غير المقروءة تلقائيًا (حتى لو السوكت مش شغال)
   useEffect(() => {
-    fetchUnreadOrders();
+    const token = localStorage.getItem('token');
+    const role = localStorage.getItem('role');
+
+    if (!token || !['customer', 'vendor'].includes(role)) return;
+
+    fetchUnreadOrders(); // جلب فوري عند التحميل
+
+    pollingIntervalRef.current = setInterval(() => {
+      fetchUnreadOrders();
+    }, 3000); // كل 3 ثواني
+
+    return () => {
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
+      }
+    };
   }, [fetchUnreadOrders]);
 
-  // Global message listeners
+  // Global message listeners (يظل يعمل مع السوكت للتحديث الفوري إذا وصل)
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
@@ -223,7 +244,6 @@ const Home = () => {
           messages: messages || [],
           unreadCount: 0
         }));
-
         if (!isAtBottom()) {
           setShowNewMessageBanner(true);
         } else {
@@ -237,9 +257,9 @@ const Home = () => {
       if (selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => ({ ...prev, unreadCount }));
       }
-      if (unreadCount > 0 && !isChatManuallyOpened) {
-        setShowFloatingChatButton(true);
-      }
+      // تحديث أيقونة الشات
+      const hasAnyUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped) || unreadCount > 0;
+      setShowFloatingChatButton(hasAnyUnread && !isChatManuallyOpened);
     };
 
     socket.on('messagesUpdated', handleMessagesUpdated);
@@ -249,7 +269,7 @@ const Home = () => {
       socket.off('messagesUpdated', handleMessagesUpdated);
       socket.off('unreadUpdate', handleUnreadUpdate);
     };
-  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
+  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom, orders]);
 
   // Join/Leave room + Mark as read
   useEffect(() => {
@@ -260,11 +280,9 @@ const Home = () => {
       }
       return;
     }
-
     const orderId = selectedOrderForMessages._id;
     currentOrderIdRef.current = orderId;
     socketRef.current.emit('joinOrder', orderId);
-
     const token = localStorage.getItem('token');
     axios.post(`${process.env.REACT_APP_API_URL}/api/orders/${orderId}/markRead`, {}, {
       headers: { Authorization: `Bearer ${token}` }
@@ -293,18 +311,15 @@ const Home = () => {
     if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
       scrollToBottom();
     }
-  }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
-
+}, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
   // Send message
   const handleSendMessage = async (e) => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
-
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
-
     try {
       await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
@@ -339,7 +354,8 @@ const Home = () => {
     setNewImagePreview(null);
     setIsChatManuallyOpened(false);
     setShowNewMessageBanner(false);
-    setShowFloatingChatButton(orders.some(o => (o.unreadCount || 0) > 0));
+    const hasUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
+    setShowFloatingChatButton(hasUnread);
   };
 
   const getUserRole = () => {
@@ -416,7 +432,6 @@ const Home = () => {
     const userId = localStorage.getItem('userId');
     if (!token || !userId) return navigate('/login');
     if (previousOrders.length > 0 && !window.confirm('لقد طلبت سابقًا، هل تريد الطلب مجددًا؟')) return;
-
     setIsSubmitting(true);
     const promises = cart.map(item => axios.post(`${process.env.REACT_APP_API_URL}/api/orders`, {
       product: item.product._id,
@@ -426,7 +441,6 @@ const Home = () => {
       address: orderForm.address,
       selectedImage: item.selectedImage
     }, { headers: { Authorization: `Bearer ${token}` }}));
-
     Promise.all(promises)
       .then(() => {
         alert('تم الطلب بنجاح!');
@@ -447,6 +461,7 @@ const Home = () => {
   const openMedia = (file, type) => {
     setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
   };
+
   const closeMedia = () => setSelectedMedia(null);
 
   const handlePrevMedia = (id, p) => {
@@ -517,7 +532,6 @@ const Home = () => {
         <div className="absolute top-0 left-0 w-96 h-96 bg-red-900 rounded-full" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800 rounded-full" />
       </div>
-
       <div className="relative z-10 max-w-7xl mx-auto p-4 pb-32">
         <div className="flex flex-col sm:flex-row justify-between items-center mb-8 gap-4">
           <select value={filterType} onChange={e => setFilterType(e.target.value)}
@@ -572,7 +586,6 @@ const Home = () => {
                       </div>
                     )}
                   </div>
-
                   {allMedia.length > 1 && (
                     <div className="p-3 bg-slate-800 border-t border-slate-700">
                       <div className="flex justify-center gap-2 flex-wrap">
@@ -594,7 +607,6 @@ const Home = () => {
                       </div>
                     </div>
                   )}
-
                   <div className="p-5 text-right space-y-3 flex-1 flex flex-col justify-between">
                     <div>
                       <h2 className="text-xl font-bold text-red-500 line-clamp-2">{product.name}</h2>
@@ -698,7 +710,6 @@ const Home = () => {
       {isChatManuallyOpened && selectedOrderForMessages && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
-
             {/* علامة "رسالة جديدة" */}
             {showNewMessageBanner && (
               <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-50">
@@ -713,11 +724,9 @@ const Home = () => {
                 </button>
               </div>
             )}
-
             <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
               طلب #{selectedOrderForMessages.orderNumber}
             </h2>
-
             <div
               ref={chatContainerRef}
               onScroll={handleChatScroll}
@@ -758,7 +767,6 @@ const Home = () => {
                 <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
               )}
             </div>
-
             {(userRole === 'vendor' || userRole === 'customer') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
                 <textarea
@@ -782,7 +790,6 @@ const Home = () => {
                 </button>
               </form>
             )}
-
             <button onClick={closeMessages} className="w-full mt-4 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-gray-700 to-gray-900 shadow-xl text-lg">
               إغلاق
             </button>
@@ -790,7 +797,7 @@ const Home = () => {
         </div>
       )}
 
-      {/* Floating Chat Button */}
+      {/* Floating Chat Button - يتحدث كل 3 ثواني تلقائيًا */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <button
           onClick={() => openMessages(orders.find(o => o.unreadCount > 0 && !o.isGrouped) || orders[0])}

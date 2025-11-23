@@ -28,41 +28,33 @@ const Orders = () => {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
-
-  // جديد: علامة "رسالة جديدة" في أعلى الشات
   const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
-
   const limit = 20;
   const navigate = useNavigate();
-
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
   const isFirstOpenRef = useRef(true);
+  const pollingIntervalRef = useRef(null);
 
+  // Image preview
   useEffect(() => {
     if (newImage) {
       const reader = new FileReader();
-      reader.onloadend = () => {
-        setNewImagePreview(reader.result);
-      };
+      reader.onloadend = () => setNewImagePreview(reader.result);
       reader.readAsDataURL(newImage);
     } else {
       setNewImagePreview(null);
     }
   }, [newImage]);
 
+  // التمرير للأسفل (محسّن ليعمل للعميل والتاجر)
   const scrollToBottom = useCallback(() => {
     if (chatContainerRef.current) {
-      requestAnimationFrame(() => {
-        setTimeout(() => {
-          const container = chatContainerRef.current;
-          if (container) {
-            container.scrollTop = container.scrollHeight + 200;
-            setShowNewMessageBanner(false);
-          }
-        }, 50);
-      });
+      setTimeout(() => {
+        chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+        setShowNewMessageBanner(false);
+      }, 100);
     }
   }, []);
 
@@ -74,24 +66,20 @@ const Orders = () => {
   };
 
   const handleChatScroll = () => {
-    if (isAtBottom()) {
-      setShowNewMessageBanner(false);
-    }
+    if (isAtBottom()) setShowNewMessageBanner(false);
   };
 
+  // إعادة تعيين عند إغلاق الشات
   useEffect(() => {
     if (!isChatManuallyOpened) {
       isFirstOpenRef.current = true;
     }
   }, [isChatManuallyOpened]);
 
+  // Socket.IO Connection
   useEffect(() => {
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول');
-      navigate('/login');
-      return;
-    }
+    if (!token) return;
     try {
       const payload = JSON.parse(atob(token.split('.')[1]));
       socketRef.current = io(process.env.REACT_APP_API_URL, { autoConnect: false });
@@ -99,41 +87,123 @@ const Orders = () => {
       socket.connect();
       socket.emit('authenticate', { userId: payload.id, role: payload.role });
       socket.on('connect', () => {
-        console.log('Socket connected successfully');
-        if (currentOrderIdRef.current) {
-          socket.emit('joinOrder', currentOrderIdRef.current);
-        }
+        console.log('Socket connected');
+        if (currentOrderIdRef.current) socket.emit('joinOrder', currentOrderIdRef.current);
       });
-      socket.on('error', (err) => {
-        console.error('Socket.IO error:', err);
-        setError(`خطأ في الاتصال: ${err.message || 'غير معروف'}`);
-      });
-      socket.on('orderJoined', ({ orderId }) => {
-        console.log(`Successfully joined order room: ${orderId}`);
-      });
-      socket.on('disconnect', () => {
-        console.log('Socket disconnected');
-      });
-      return () => {
-        if (socket.connected) {
-          socket.disconnect();
-        }
-      };
+      return () => socket.disconnect();
     } catch (e) {
-      console.error('Token decode error:', e);
-      setError('خطأ في التوثيق، يرجى تسجيل الدخول مرة أخرى');
-      localStorage.removeItem('token');
-      localStorage.removeItem('role');
-      localStorage.removeItem('userId');
+      localStorage.clear();
       navigate('/login');
     }
   }, [navigate]);
+
+  // Polling كل 3 ثواني لتحديث عدد الرسائل غير المقروءة
+  const fetchUnreadOrders = useCallback(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    axios.get(`${process.env.REACT_APP_API_URL}/api/orders?unreadOnly=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(res => {
+      const newOrders = res.data.orders || [];
+      setOrders(prev => {
+        const map = new Map(prev.map(o => [o._id, o]));
+        newOrders.forEach(o => map.set(o._id, { ...map.get(o._id), ...o }));
+        return Array.from(map.values());
+      });
+      const hasUnread = newOrders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
+      setShowFloatingChatButton(hasUnread && !isChatManuallyOpened);
+    }).catch(err => {
+      if (err.response?.status === 401) {
+        localStorage.clear();
+        navigate('/login');
+      }
+    });
+  }, [navigate, isChatManuallyOpened]);
+
+  useEffect(() => {
+    const role = getUserRole();
+    if (role === 'customer' || role === 'vendor') {
+      fetchUnreadOrders();
+      pollingIntervalRef.current = setInterval(fetchUnreadOrders, 3000);
+    }
+    return () => clearInterval(pollingIntervalRef.current);
+  }, [fetchUnreadOrders]);
+
+  // Socket listeners
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket) return;
+    const userRole = getUserRole();
+
+    const handleMessagesUpdated = ({ orderId, messages }) => {
+      const unreadCount = messages.filter(m => !m.isRead && m.from !== userRole).length;
+      setOrders(prev => prev.map(o => o._id === orderId ? { ...o, messages, unreadCount } : o));
+
+      if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
+        setSelectedOrderForMessages(prev => ({ ...prev, messages: messages || [], unreadCount: 0 }));
+        if (!isAtBottom()) {
+          setShowNewMessageBanner(true);
+        } else {
+          scrollToBottom();
+        }
+      }
+    };
+
+    socket.on('messagesUpdated', handleMessagesUpdated);
+    return () => socket.off('messagesUpdated', handleMessagesUpdated);
+  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
+
+  // الانضمام للغرفة + تحديد كمقروء + تمرير للأسفل (للجميع)
+  useEffect(() => {
+    if (!isChatManuallyOpened || !selectedOrderForMessages || selectedOrderForMessages.isGrouped) {
+      if (currentOrderIdRef.current && socketRef.current) {
+        socketRef.current.emit('leaveOrder', currentOrderIdRef.current);
+        currentOrderIdRef.current = null;
+      }
+      return;
+    }
+
+    const orderId = selectedOrderForMessages._id;
+    currentOrderIdRef.current = orderId;
+    socketRef.current.emit('joinOrder', orderId);
+
+    const token = localStorage.getItem('token');
+    axios.post(`${process.env.REACT_APP_API_URL}/api/orders/${orderId}/markRead`, {}, {
+      headers: { Authorization: `Bearer ${token}` }
+    }).then(res => {
+      setOrders(prev => prev.map(o => o._id === orderId ? res.data.order : o));
+      setSelectedOrderForMessages(prev => ({
+        ...prev,
+        ...res.data.order,
+        unreadCount: 0,
+        messages: res.data.order.messages || []
+      }));
+    }).catch(() => {});
+
+    // تمرير للأسفل للعميل والتاجر من أول مرة
+    if (isFirstOpenRef.current) {
+      setTimeout(scrollToBottom, 300); // تأخير بسيط لضمان تحميل الرسائل
+      isFirstOpenRef.current = false;
+    }
+
+    return () => {
+      socketRef.current.emit('leaveOrder', orderId);
+      currentOrderIdRef.current = null;
+    };
+  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
+
+  // التمرير التلقائي فقط إذا كان المستخدم في الأسفل
+  useLayoutEffect(() => {
+    if (isChatManuallyOpened && isAtBottom()) {
+      scrollToBottom();
+    }
+  }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
 
   const fetchOrders = useCallback(() => {
     setLoading(true);
     const token = localStorage.getItem('token');
     if (!token) {
-      setError('يرجى تسجيل الدخول لجلب الطلبات');
+      setError('يرجى تسجيل الدخول');
       navigate('/login');
       return;
     }
@@ -150,10 +220,8 @@ const Orders = () => {
     params.append('page', page);
     params.append('limit', limit);
     if (params.toString()) url += `?${params.toString()}`;
-    axios
-      .get(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
+
+    axios.get(url, { headers: { Authorization: `Bearer ${token}` } })
       .then(res => {
         const fetchedOrders = res.data.orders || [];
         setOrders(fetchedOrders.map(order => ({
@@ -167,179 +235,36 @@ const Orders = () => {
         setError(null);
       })
       .catch(err => {
-        const errorMessage = err.response?.data?.message || 'خطأ في جلب الطلبات: ' + err.message;
-        setError(errorMessage);
+        setError(err.response?.data?.message || 'خطأ في جلب الطلبات');
         if (err.response?.status === 401) {
-          setError('غير مصرح: يرجى تسجيل الدخول مرة أخرى');
-          localStorage.removeItem('token');
-          localStorage.removeItem('role');
-          localStorage.removeItem('userId');
+          localStorage.clear();
           navigate('/login');
         }
       })
-      .finally(() => {
-        setLoading(false);
-      });
+      .finally(() => setLoading(false));
   }, [vendorSearch, phoneSearch, orderNumberSearch, startDate, endDate, statusFilters, page, navigate]);
 
-  useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
-
-  useEffect(() => {
-    const socket = socketRef.current;
-    if (!socket) return;
-    const userRole = getUserRole();
-
-    const handleMessagesUpdated = ({ orderId, messages }) => {
-      const unreadCount = messages.filter(msg => msg.from !== userRole && !msg.isRead).length;
-      setOrders(prev => prev.map(o =>
-        o._id === orderId ? { ...o, messages, unreadCount } : o
-      ));
-      if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
-        setSelectedOrderForMessages(prev => ({
-          ...prev,
-          messages: messages || [],
-          unreadCount: 0
-        }));
-
-        if (!isAtBottom()) {
-          setShowNewMessageBanner(true);
-        } else {
-          scrollToBottom();
-        }
-      }
-    };
-
-    const handleUnreadUpdate = ({ orderId, unreadCount }) => {
-      setOrders(prev => prev.map(o =>
-        o._id === orderId ? { ...o, unreadCount } : o
-      ));
-      if (selectedOrderForMessages?._id === orderId) {
-        setSelectedOrderForMessages(prev => ({ ...prev, unreadCount }));
-      }
-      if (unreadCount > 0 && !isChatManuallyOpened) {
-        setShowFloatingChatButton(true);
-      }
-    };
-
-    socket.on('messagesUpdated', handleMessagesUpdated);
-    socket.on('unreadUpdate', handleUnreadUpdate);
-
-    return () => {
-      socket.off('messagesUpdated', handleMessagesUpdated);
-      socket.off('unreadUpdate', handleUnreadUpdate);
-    };
-  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
-
-  useEffect(() => {
-    if (!isChatManuallyOpened || !selectedOrderForMessages || !socketRef.current || selectedOrderForMessages.isGrouped) {
-      if (currentOrderIdRef.current && socketRef.current) {
-        socketRef.current.emit('leaveOrder', currentOrderIdRef.current);
-        currentOrderIdRef.current = null;
-      }
-      return;
-    }
-    const orderId = selectedOrderForMessages._id;
-    currentOrderIdRef.current = orderId;
-    socketRef.current.emit('joinOrder', orderId);
-    const token = localStorage.getItem('token');
-    axios
-      .post(
-        `${process.env.REACT_APP_API_URL}/api/orders/${orderId}/markRead`,
-        {},
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
-      .then(res => {
-        const updatedOrder = res.data.order;
-        setOrders(prevOrders => prevOrders.map(o => (o._id === orderId ? updatedOrder : o)));
-        setSelectedOrderForMessages({
-          ...updatedOrder,
-          messages: updatedOrder.messages || [],
-          unreadCount: 0,
-          productName: updatedOrder.productName || 'غير معروف',
-          vendorName: updatedOrder.vendorName || 'غير معروف',
-        });
-      })
-      .catch(console.error);
-
-    if (isFirstOpenRef.current) {
-      scrollToBottom();
-      isFirstOpenRef.current = false;
-    }
-
-    return () => {
-      socketRef.current.emit('leaveOrder', orderId);
-      currentOrderIdRef.current = null;
-    };
-  }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
-
-  // تمرير تلقائي عند تغيير الرسائل
-  useLayoutEffect(() => {
-    if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
-      scrollToBottom();
-    }
-  }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened]);
+  useEffect(() => { fetchOrders(); }, [fetchOrders]);
 
   const handleDeleteOrder = (id) => {
     if (!window.confirm('هل تريد حذف هذا الطلب؟')) return;
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول لتتمكن من حذف الطلبات');
-      navigate('/login');
-      return;
-    }
-    axios
-      .delete(`${process.env.REACT_APP_API_URL}/api/orders/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
+    axios.delete(`${process.env.REACT_APP_API_URL}/api/orders/${id}`, { headers: { Authorization: `Bearer ${token}` } })
       .then(() => {
         setOrders(prev => prev.filter(o => o._id !== id));
-        setError(null);
         alert('تم حذف الطلب بنجاح');
       })
-      .catch(err => {
-        const errorMessage = err.response?.data?.message || 'خطأ في الحذف: ' + err.message;
-        setError(errorMessage);
-        if (err.response?.status === 401) {
-          setError('غير مصرح: يرجى تسجيل الدخول مرة أخرى');
-          localStorage.removeItem('token');
-          localStorage.removeItem('role');
-          localStorage.removeItem('userId');
-          navigate('/login');
-        }
-      });
+      .catch(err => setError(err.response?.data?.message || 'فشل الحذف'));
   };
 
   const handleUpdateStatus = (id, status) => {
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول لتتمكن من تحديث حالة الطلب');
-      navigate('/login');
-      return;
-    }
-    axios
-      .put(
-        `${process.env.REACT_APP_API_URL}/api/orders/${id}/status`,
-        { status },
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
+    axios.put(`${process.env.REACT_APP_API_URL}/api/orders/${id}/status`, { status }, { headers: { Authorization: `Bearer ${token}` } })
       .then(res => {
-        setOrders(prev => prev.map(o => (o._id === id ? res.data.order : o)));
-        setError(null);
-        alert('تم تحديث حالة الطلب بنجاح');
+        setOrders(prev => prev.map(o => o._id === id ? res.data.order : o));
+        alert('تم تحديث الحالة');
       })
-      .catch(err => {
-        const errorMessage = err.response?.data?.message || 'خطأ في التحديث: ' + err.message;
-        setError(errorMessage);
-        if (err.response?.status === 401) {
-          setError('غير مصرح: يرجى تسجيل الدخول مرة أخرى');
-          localStorage.removeItem('token');
-          localStorage.removeItem('role');
-          localStorage.removeItem('userId');
-          navigate('/login');
-        }
-      });
+      .catch(err => setError(err.response?.data?.message || 'فشل التحديث'));
   };
 
   const handleEditOrder = (order) => {
@@ -349,41 +274,17 @@ const Orders = () => {
 
   const handleEditSubmit = () => {
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول لتتمكن من تعديل الطلب');
-      navigate('/login');
-      return;
-    }
-    axios
-      .put(
-        `${process.env.REACT_APP_API_URL}/api/orders/${editOrder._id}`,
-        editForm,
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
+    axios.put(`${process.env.REACT_APP_API_URL}/api/orders/${editOrder._id}`, editForm, { headers: { Authorization: `Bearer ${token}` } })
       .then(res => {
-        setOrders(prev => prev.map(o => (o._id === editOrder._id ? res.data.order : o)));
+        setOrders(prev => prev.map(o => o._id === editOrder._id ? res.data.order : o));
         setEditOrder(null);
-        setEditForm({ quantity: 1, address: '' });
-        setError(null);
-        alert('تم تعديل الطلب بنجاح');
+        alert('تم التعديل');
       })
-      .catch(err => {
-        const errorMessage = err.response?.data?.message || 'خطأ في تعديل الطلب: ' + err.message;
-        setError(errorMessage);
-        if (err.response?.status === 401) {
-          setError('غير مصرح: يرجى تسجيل الدخول مرة أخرى');
-          localStorage.removeItem('token');
-          localStorage.removeItem('role');
-          localStorage.removeItem('userId');
-          navigate('/login');
-        }
-      });
+      .catch(err => setError(err.response?.data?.message || 'فشل التعديل'));
   };
 
   const openMedia = (media) => {
-    if (media) {
-      setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${media}`, type: 'image' });
-    }
+    if (media) setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${media}`, type: 'image' });
   };
 
   const closeMedia = () => setSelectedMedia(null);
@@ -394,21 +295,11 @@ const Orders = () => {
     ordersList.forEach(order => {
       const key = `${order.product?._id || order.productName}-${order.user._id}-${order.address}`;
       if (!grouped[key]) {
-        grouped[key] = {
-          ...order,
-          quantity: 0,
-          orderIds: [],
-          selectedImages: new Set(),
-          messages: [],
-          unreadCount: 0,
-          user: { ...order.user },
-        };
+        grouped[key] = { ...order, quantity: 0, orderIds: [], selectedImages: new Set(), messages: [], unreadCount: 0, user: { ...order.user } };
       }
       grouped[key].quantity += order.quantity;
       grouped[key].orderIds.push(order._id);
-      if (order.selectedImage) {
-        grouped[key].selectedImages.add(order.selectedImage);
-      }
+      if (order.selectedImage) grouped[key].selectedImages.add(order.selectedImage);
       grouped[key].unreadCount += (order.unreadCount || 0);
     });
     return Object.values(grouped).map(group => ({
@@ -433,19 +324,13 @@ const Orders = () => {
       if (statusFilters.shipped) params.append('status', 'shipped');
       if (statusFilters.delivered) params.append('status', 'delivered');
       if (params.toString()) url += `?${params.toString()}`;
-      const res = await axios.get(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
       const allOrders = res.data.orders || res.data;
       const grouped = groupOrders(allOrders, getUserRole());
       const doc = new Document({
         sections: [{
           children: [
-            new Paragraph({
-              children: [new TextRun({ text: 'قائمة الطلبات', size: 32, bold: true, rtl: true })],
-              alignment: 'right',
-              spacing: { after: 200 },
-            }),
+            new Paragraph({ children: [new TextRun({ text: 'قائمة الطلبات', size: 32, bold: true, rtl: true })], alignment: 'right', spacing: { after: 200 } }),
             new Table({
               rows: [
                 new TableRow({
@@ -462,22 +347,20 @@ const Orders = () => {
                     new TableCell({ children: [new Paragraph({ text: 'الكمية', rtl: true, bold: true })], width: { size: 13, type: WidthType.PERCENTAGE } }),
                   ],
                 }),
-                ...grouped.map(order =>
-                  new TableRow({
-                    children: [
-                      new TableCell({ children: [new Paragraph({ text: (order.orderNumber || '-').toString(), rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.selectedImage || 'placeholder-image.jpg', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.user?.name || 'زائر', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.user?.phone || '-', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.address || '-', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.productName || 'غير معروف', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.vendorName || 'غير معروف', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: new Date(order.createdAt).toLocaleDateString('ar-EG') || '-', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: { pending: 'تحت المراجعة', shipped: 'جاري الشحن', delivered: 'تم التسليم', rejected: 'مرفوض' }[order.status] || 'غير معروف', rtl: true })] }),
-                      new TableCell({ children: [new Paragraph({ text: order.isGrouped ? `${order.quantity} (مجمع)` : order.quantity.toString(), rtl: true })] }),
-                    ],
-                  })
-                ),
+                ...grouped.map(order => new TableRow({
+                  children: [
+                    new TableCell({ children: [new Paragraph({ text: (order.orderNumber || '-').toString(), rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.selectedImage || 'placeholder-image.jpg', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.user?.name || 'زائر', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.user?.phone || '-', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.address || '-', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.productName || 'غير معروف', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.vendorName || 'غير معروف', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: new Date(order.createdAt).toLocaleDateString('ar-EG') || '-', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: { pending: 'تحت المراجعة', shipped: 'جاري الشحن', delivered: 'تم التسليم', rejected: 'مرفوض' }[order.status] || 'غير معروف', rtl: true })] }),
+                    new TableCell({ children: [new Paragraph({ text: order.isGrouped ? `${order.quantity} (مجمع)` : order.quantity.toString(), rtl: true })] }),
+                  ],
+                })),
               ],
               width: { size: 100, type: WidthType.PERCENTAGE },
             }),
@@ -486,26 +369,15 @@ const Orders = () => {
       });
       const blob = await Packer.toBlob(doc);
       saveAs(blob, 'orders.docx');
-      setError(null);
     } catch (error) {
-      console.error('Export to Word error:', error);
       setError('خطأ في تصدير الـ Word: ' + error.message);
     }
   };
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
-    e.stopPropagation();
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول');
-      navigate('/login');
-      return;
-    }
-    if (!newMessage.trim() && !newImage) {
-      setError('يجب إدخال رسالة أو رفع صورة');
-      return;
-    }
+    if (!token || (!newMessage.trim() && !newImage)) return;
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
@@ -513,42 +385,27 @@ const Orders = () => {
       await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
         formData,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'multipart/form-data',
-          },
-        }
+        { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }}
       );
       setNewMessage('');
       setNewImage(null);
       setNewImagePreview(null);
-      setError(null);
       scrollToBottom();
     } catch (err) {
-      const errorMessage = err.response?.data?.message || 'خطأ في إرسال الرسالة';
-      setError(errorMessage);
+      setError(err.response?.data?.message || 'فشل إرسال الرسالة');
     }
   };
 
   const openMessages = (order) => {
     if (order.isGrouped) {
-      alert('الشات متاح فقط للطلبات الفردية');
+      alert('الشات للطلبات الفردية فقط');
       return;
     }
-    const originalOrder = orders.find(o => o._id === order._id);
-    if (!originalOrder) return;
-    setSelectedOrderForMessages({
-      ...originalOrder,
-      messages: originalOrder.messages || [],
-      unreadCount: originalOrder.unreadCount || 0,
-      productName: originalOrder.productName || 'غير معروف',
-      vendorName: originalOrder.vendorName || 'غير معروف',
-    });
+    setSelectedOrderForMessages(order);
     setShowFloatingChatButton(false);
     setIsChatManuallyOpened(true);
     setShowNewMessageBanner(false);
-    isFirstOpenRef.current = true;
+    isFirstOpenRef.current = true; // مهم جدًا للتمرير أول مرة
   };
 
   const closeMessages = () => {
@@ -558,26 +415,21 @@ const Orders = () => {
     setNewImagePreview(null);
     setIsChatManuallyOpened(false);
     setShowNewMessageBanner(false);
-    setShowFloatingChatButton(orders.some(o => (o.unreadCount || 0) > 0));
+    const hasUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
+    setShowFloatingChatButton(hasUnread);
   };
 
   const getUserRole = () => {
     const token = localStorage.getItem('token');
-    if (token) {
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        return payload.role || 'user';
-      } catch (e) {
-        console.error('Error decoding token:', e);
-        setError('خطأ في فك تشفير التوكن، يرجى تسجيل الدخول مرة أخرى');
-        localStorage.removeItem('token');
-        localStorage.removeItem('role');
-        localStorage.removeItem('userId');
-        navigate('/login');
-        return 'user';
-      }
+    if (!token) return 'user';
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      return payload.role || 'user';
+    } catch (e) {
+      localStorage.clear();
+      navigate('/login');
+      return 'user';
     }
-    return 'user';
   };
 
   const userRole = getUserRole();
@@ -650,7 +502,13 @@ const Orders = () => {
                 <tr key={order.isGrouped ? `group-${idx}` : order._id} className="hover:bg-[#3a3b3c] transition duration-200">
                   <td className="py-4 px-6 text-right text-sm">{order.orderNumber || '-'}</td>
                   <td className="py-4 px-6 text-center">
-                    <img src={`${process.env.REACT_APP_API_URL}/Uploads/${order.selectedImage}`} alt="صورة الطلب" className="w-20 h-20 object-cover rounded-xl mx-auto cursor-pointer shadow-md hover:shadow-xl transition" onClick={() => openMedia(order.selectedImage)} onError={(e) => { e.target.onerror = null; e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`; }} />
+                    <img
+                      src={`${process.env.REACT_APP_API_URL}/Uploads/${order.selectedImage}`}
+                      alt="صورة الطلب"
+                      className="w-20 h-20 object-cover rounded-xl mx-auto cursor-pointer shadow-md hover:shadow-xl transition"
+                      onClick={() => openMedia(order.selectedImage)}
+                      onError={(e) => { e.target.onerror = null; e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`; }}
+                    />
                   </td>
                   <td className="py-4 px-6 text-right font-medium">{order.user?.name || 'زائر'}</td>
                   <td className="py-4 px-6 text-right">{order.user?.phone || '-'}</td>
@@ -680,9 +538,7 @@ const Orders = () => {
                       </button>
                     )}
                     {order.isGrouped && order.unreadCount > 0 && (
-                      <div className="relative inline-block">
-                        <span className="text-red-500 font-bold">{order.unreadCount} رسائل جديدة</span>
-                      </div>
+                      <div className="text-red-500 font-bold">{order.unreadCount} رسائل جديدة</div>
                     )}
                   </td>
                   <td className="py-4 px-6">
@@ -723,24 +579,20 @@ const Orders = () => {
         </div>
       )}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
-        <div className="fixed bottom-6 right-6 z-50">
-          <button
-            onClick={() => {
-              const orderWithUnread = orders.find(o => !o.isGrouped && o.unreadCount > 0);
-              if (orderWithUnread) {
-                openMessages(orderWithUnread);
-              }
-            }}
-            className="relative w-16 h-16 bg-gradient-to-r from-red-600 to-red-700 rounded-full shadow-2xl flex items-center justify-center"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
-            </svg>
-            <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full w-7 h-7 flex items-center justify-center">
-              {totalUnread > 99 ? '99+' : totalUnread}
-            </span>
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            const orderWithUnread = orders.find(o => o.unreadCount > 0 && !o.isGrouped);
+            if (orderWithUnread) openMessages(orderWithUnread);
+          }}
+          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-gradient-to-r from-red-600 to-red-700 rounded-full shadow-2xl flex items-center justify-center animate-pulse"
+        >
+          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          </svg>
+          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full w-7 h-7 flex items-center justify-center">
+            {totalUnread > 99 ? '99+' : totalUnread}
+          </span>
+        </button>
       )}
       {editOrder && !editOrder.isGrouped && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
@@ -758,19 +610,11 @@ const Orders = () => {
         </div>
       )}
       {selectedOrderForMessages && isChatManuallyOpened && !selectedOrderForMessages.isGrouped && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
-            <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
-              الرسائل للطلب #{selectedOrderForMessages.orderNumber}
-            </h2>
-
-            {/* علامة "رسالة جديدة" */}
             {showNewMessageBanner && (
               <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-50">
-                <button
-                  onClick={scrollToBottom}
-                  className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition"
-                >
+                <button onClick={scrollToBottom} className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition">
                   رسالة جديدة
                   <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
@@ -778,41 +622,33 @@ const Orders = () => {
                 </button>
               </div>
             )}
-
-            <div
-              ref={chatContainerRef}
-              onScroll={handleChatScroll}
-              className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner"
-            >
-              {selectedOrderForMessages.messages && selectedOrderForMessages.messages.length > 0 ? (
+            <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
+              طلب #{selectedOrderForMessages.orderNumber}
+            </h2>
+            <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner">
+              {selectedOrderForMessages.messages?.length > 0 ? (
                 <div className="space-y-4">
                   {selectedOrderForMessages.messages.map((msg, index) => {
                     const isMyMessage = msg.from === userRole;
                     const senderName = msg.from === 'vendor'
-                      ? (selectedOrderForMessages.vendorName || 'تاجر غير معروف')
-                      : (selectedOrderForMessages.user?.name || 'زائر');
+                      ? (selectedOrderForMessages.vendorName || 'التاجر')
+                      : (selectedOrderForMessages.user?.name || 'العميل');
                     return (
                       <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
                         <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${isMyMessage ? 'bg-gradient-to-r from-red-600 to-red-800 text-white' : 'bg-gray-700 text-white'}`}>
-                          <p className="font-bold text-sm opacity-90">
-                            {msg.from === 'vendor' ? 'التاجر' : 'العميل'}: {senderName}
-                          </p>
+                          <p className="font-bold text-sm opacity-90">{msg.from === 'vendor' ? 'التاجر' : 'العميل'}: {senderName}</p>
                           {msg.text && <p className="mt-2 text-lg">{msg.text}</p>}
                           {msg.image && (
                             <img
                               src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`}
-                              alt="صورة الرسالة"
+                              alt="صورة"
                               className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition"
-                              onClick={(e) => { e.stopPropagation(); openMedia(msg.image); }}
-                              onError={(e) => {
-                                e.target.onerror = null;
-                                e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`;
-                              }}
+                              onClick={() => openMedia(msg.image)}
                             />
                           )}
                           <div className="flex items-center justify-between mt-3 text-xs opacity-70">
                             <p>{new Date(msg.timestamp).toLocaleString('ar-EG')}</p>
-                            {isMyMessage && <span>{msg.isRead ? '✓✓' : msg.isDelivered ? '✓' : '✓'}</span>}
+                            {isMyMessage && <span>{msg.isRead ? '✓✓' : '✓'}</span>}
                           </div>
                         </div>
                       </div>
@@ -823,7 +659,6 @@ const Orders = () => {
                 <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
               )}
             </div>
-
             {(userRole === 'vendor' || userRole === 'customer') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
                 <textarea placeholder="اكتب رسالتك هنا..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" rows="4" />
@@ -839,16 +674,14 @@ const Orders = () => {
                 <button type="submit" className="w-full py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl text-lg">إرسال الرسالة</button>
               </form>
             )}
-            <button onClick={closeMessages} className="w-full mt-4 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-gray-700 to-gray-900 shadow-xl text-lg">
-              إغلاق
-            </button>
+            <button onClick={closeMessages} className="w-full mt-4 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-gray-700 to-gray-900 shadow-xl text-lg">إغلاق</button>
           </div>
         </div>
       )}
       {selectedMedia && (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl max-h-full" onClick={(e) => e.stopPropagation()}>
-            <img src={selectedMedia.url} className="max-w-full max-h-full rounded-2xl shadow-2xl" alt="صورة مكبرة" onError={(e) => { e.target.onerror = null; e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`; }} />
+            <img src={selectedMedia.url} className="max-w-full max-h-full rounded-2xl shadow-2xl" alt="صورة مكبرة" />
             <button onClick={closeMedia} className="absolute top-4 right-4 text-white text-5xl bg-black/70 rounded-full w-14 h-14 flex items-center justify-center shadow-xl hover:bg-black/90 transition">×</button>
           </div>
         </div>
