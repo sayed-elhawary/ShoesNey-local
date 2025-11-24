@@ -1,5 +1,5 @@
 // frontend/src/pages/AdminDashboard.js
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
@@ -13,15 +13,15 @@ const AdminDashboard = () => {
   const [currentMediaIndex, setCurrentMediaIndex] = useState({});
   const [currentMediaType, setCurrentMediaType] = useState({});
   const [error, setError] = useState('');
-  const intervalRefs = useRef({});
 
-  // === جلب المنتجات (مرة واحدة فقط) ===
+  // جلب جميع المنتجات مرة واحدة فقط
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
       setError('غير مصرح: يرجى تسجيل الدخول');
       return;
     }
+
     axios
       .get(`${API_URL}/api/products/all-products`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -30,11 +30,14 @@ const AdminDashboard = () => {
         const data = res.data || [];
         setProducts(data);
         setFilteredProducts(data);
+
+        // تهيئة الفهرس الأولي لكل منتج
         const initialIndexes = data.reduce((acc, p) => ({ ...acc, [p._id]: 0 }), {});
         const initialTypes = data.reduce((acc, p) => ({
           ...acc,
           [p._id]: p.videos?.length > 0 ? 'video' : 'image'
         }), {});
+
         setCurrentMediaIndex(initialIndexes);
         setCurrentMediaType(initialTypes);
         setError('');
@@ -49,54 +52,27 @@ const AdminDashboard = () => {
       });
   }, []);
 
-  // === تصفية المنتجات (محسّنة بـ useMemo) ===
+  // تصفية المنتجات (محسنة بـ useMemo)
   const filtered = useMemo(() => {
-    let filtered = products;
+    let result = products;
+
     if (filterType) {
-      filtered = filtered.filter(p => p.type === filterType);
+      result = result.filter(p => p.type === filterType);
     }
     if (filterStatus === 'pending') {
-      filtered = filtered.filter(p => !p.approved);
+      result = result.filter(p => !p.approved);
     } else if (filterStatus === 'approved') {
-      filtered = filtered.filter(p => p.approved);
+      result = result.filter(p => p.approved);
     }
-    return filtered;
+
+    return result;
   }, [products, filterType, filterStatus]);
 
   useEffect(() => {
     setFilteredProducts(filtered);
   }, [filtered]);
 
-  // === تدوير الصور تلقائيًا ===
-  const startAutoRotate = useCallback((productId, totalImages) => {
-    if (totalImages <= 1) return;
-    clearInterval(intervalRefs.current[productId]);
-    intervalRefs.current[productId] = setInterval(() => {
-      setCurrentMediaIndex(prev => ({
-        ...prev,
-        [productId]: (prev[productId] + 1) % totalImages
-      }));
-      setCurrentMediaType(prev => ({ ...prev, [productId]: 'image' }));
-    }, 3000);
-  }, []);
-
-  useEffect(() => {
-    products.forEach(p => {
-      const totalImages = p.images?.length || 0;
-      if (totalImages > 1 && (!p.videos || p.videos.length === 0)) {
-        startAutoRotate(p._id, totalImages);
-      } else {
-        clearInterval(intervalRefs.current[p._id]);
-      }
-    });
-
-    return () => {
-      Object.values(intervalRefs.current).forEach(clearInterval);
-      intervalRefs.current = {};
-    };
-  }, [products, startAutoRotate]);
-
-  // === الموافقة ===
+  // الموافقة على المنتج
   const handleApprove = useCallback((id) => {
     const token = localStorage.getItem('token');
     axios
@@ -112,9 +88,10 @@ const AdminDashboard = () => {
       });
   }, []);
 
-  // === إلغاء الموافقة ===
+  // إلغاء الموافقة
   const handleUnapprove = useCallback((id) => {
     if (!window.confirm('هل تريد إلغاء الموافقة؟ سيُعاد المنتج للانتظار.')) return;
+
     const token = localStorage.getItem('token');
     axios
       .put(`${API_URL}/api/products/${id}/unapprove`, {}, {
@@ -129,15 +106,18 @@ const AdminDashboard = () => {
       });
   }, []);
 
-  // === الوسائط ===
+  // فتح الوسائط في المودال
   const openMedia = (media, type) => {
     setSelectedMedia({ url: `${API_URL}/Uploads/${media}`, type });
   };
 
   const closeMedia = () => setSelectedMedia(null);
 
+  // التنقل اليدوي بين الصور والفيديوهات
   const handlePrevMedia = useCallback((id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
+    if (total <= 1) return;
+
     setCurrentMediaIndex(prev => {
       const next = (prev[id] - 1 + total) % total;
       setCurrentMediaType(t => ({
@@ -146,11 +126,12 @@ const AdminDashboard = () => {
       }));
       return { ...prev, [id]: next };
     });
-    clearInterval(intervalRefs.current[id]);
   }, []);
 
   const handleNextMedia = useCallback((id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
+    if (total <= 1) return;
+
     setCurrentMediaIndex(prev => {
       const next = (prev[id] + 1) % total;
       setCurrentMediaType(t => ({
@@ -159,15 +140,14 @@ const AdminDashboard = () => {
       }));
       return { ...prev, [id]: next };
     });
-    clearInterval(intervalRefs.current[id]);
   }, []);
 
-  // === عرض الصورة/الفيديو الرئيسي ===
+  // عرض الوسيط الرئيسي (صورة أو فيديو)
   const MainMedia = ({ product }) => {
     const videoCount = product.videos?.length || 0;
     const imageCount = product.images?.length || 0;
     const total = videoCount + imageCount;
-    const currentIdx = currentMediaIndex[product._id] || 0;
+    const currentIdx = currentMediaIndex[product._id] ?? 0;
 
     if (total === 0) {
       return (
@@ -223,6 +203,7 @@ const AdminDashboard = () => {
             </h1>
             <p className="text-red-300 mt-2">مراجعة وموافقة المنتجات</p>
           </div>
+
           <div className="flex gap-3">
             <select
               value={filterStatus}
@@ -233,6 +214,7 @@ const AdminDashboard = () => {
               <option value="pending">في انتظار الموافقة</option>
               <option value="approved">الموافق عليها</option>
             </select>
+
             <select
               value={filterType}
               onChange={e => setFilterType(e.target.value)}
@@ -248,12 +230,12 @@ const AdminDashboard = () => {
 
         {/* رسالة الخطأ */}
         {error && (
-          <p className="text-center text-red-400 mb-6 text-lg">
+          <p className="text-center text-red-400 mb-6 text-lg font-bold">
             {error}
           </p>
         )}
 
-        {/* الكروت */}
+        {/* كروت المنتجات */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {filteredProducts.length === 0 ? (
             <p className="col-span-full text-center text-slate-400 text-xl py-10">
@@ -268,7 +250,8 @@ const AdminDashboard = () => {
                 {/* الوسائط الرئيسية */}
                 <div className="relative aspect-[4/3] bg-[#3a3b3c] overflow-hidden">
                   <MainMedia product={product} />
-                  {/* أزرار التنقل */}
+
+                  {/* أزرار التنقل اليدوي فقط */}
                   {(product.videos?.length + product.images?.length) > 1 && (
                     <div className="absolute inset-x-0 bottom-3 flex justify-center gap-3">
                       <button
@@ -281,9 +264,9 @@ const AdminDashboard = () => {
                       </button>
                       <button
                         onClick={() => handleNextMedia(product._id, product)}
-                        className="bg-black/60 text-white p-white p-2 rounded-full hover:bg-black/80 transition"
+                        className="bg-black/60 text-white p-2 rounded-full hover:bg-black/80 transition"
                       >
-                        <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <svg className="h-5 w-5" fill="none" viewBox="0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                         </svg>
                       </button>
@@ -291,7 +274,7 @@ const AdminDashboard = () => {
                   )}
                 </div>
 
-                {/* المعلومات */}
+                {/* معلومات المنتج */}
                 <div className="p-5 space-y-2 text-right">
                   <h3 className="text-xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-red-400 to-red-600">
                     {product.name}
@@ -310,7 +293,7 @@ const AdminDashboard = () => {
                         key={`img-${idx}`}
                         src={`${API_URL}/Uploads/${img}`}
                         alt=""
-                        className="w-12 h-12 object-cover rounded-lg cursor-pointer ring-2 ring-red-500 ring-offset-2 ring-offset-[#242526] transition"
+                        className="w-12 h-12 object-cover rounded-lg cursor-pointer ring-2 ring-red-500 ring-offset-2 ring-offset-[#242526] transition hover:ring-red-400"
                         onClick={() => {
                           setCurrentMediaIndex(prev => ({ ...prev, [product._id]: idx + (product.videos?.length || 0) }));
                           setCurrentMediaType(prev => ({ ...prev, [product._id]: 'image' }));
@@ -326,7 +309,7 @@ const AdminDashboard = () => {
                       <video
                         key={`vid-${idx}`}
                         src={`${API_URL}/Uploads/${vid}`}
-                        className="w-12 h-12 object-cover rounded-lg cursor-pointer ring-2 ring-red-500 ring-offset-2 ring-offset-[#242526] transition"
+                        className="w-12 h-12 object-cover rounded-lg cursor-pointer ring-2 ring-red-500 ring-offset-2 ring-offset-[#242526] transition hover:ring-red-400"
                         onClick={() => openMedia(vid, 'video')}
                       />
                     ))}
@@ -346,9 +329,9 @@ const AdminDashboard = () => {
                     {!product.approved ? (
                       <button
                         onClick={() => handleApprove(product._id)}
-                        className="w-full py-3 rounded-xl bg-gradient-to-r from-red-600 to-red-700 text-white font-bold shadow-lg hover:from-red-700 hover:to-red-800 transition"
+                        className="w-full py-3 rounded-xl bg-gradient-to-r from-green-600 to-green-700 text-white font-bold shadow-lg hover:from-green-700 hover:to-green-800 transition"
                       >
-                        الموافقة
+                        الموافقة على المنتج
                       </button>
                     ) : (
                       <button
@@ -366,7 +349,7 @@ const AdminDashboard = () => {
         </div>
       </div>
 
-      {/* مودال الوسائط */}
+      {/* مودال عرض الصورة/الفيديو كامل */}
       {selectedMedia && (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl w-full" onClick={e => e.stopPropagation()}>
@@ -386,7 +369,7 @@ const AdminDashboard = () => {
             )}
             <button
               onClick={closeMedia}
-              className="absolute top-4 right-4 bg-red-600 text-white w-10 h-10 rounded-full flex items-center justify-center text-xl shadow-lg hover:bg-red-700 transition"
+              className="absolute top-4 right-4 bg-red-600 text-white w-12 h-12 rounded-full flex items-center justify-center text-2xl font-bold shadow-2xl hover:bg-red-700 transition"
             >
               X
             </button>

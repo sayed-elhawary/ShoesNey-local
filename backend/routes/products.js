@@ -1,4 +1,3 @@
-// backend/routes/products.js
 // النسخة الأبدية السريعة جداً - رفع في أقل من 5 ثواني + معالجة في الخلفية 100%
 const express = require('express');
 const router = express.Router();
@@ -12,10 +11,8 @@ const auth = require('../middleware/auth');
 const isAdmin = require('../middleware/isAdmin');
 const isVendor = require('../middleware/isVendor');
 const sharp = require('sharp');
-
 const FFMPEG_PATH = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE_PATH = process.env.FFPROBE_PATH || 'ffprobe';
-
 function getDatedUploadDir() {
   const now = new Date();
   const year = now.getFullYear();
@@ -27,7 +24,6 @@ function getDatedUploadDir() {
   }
   return datedDir;
 }
-
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dir = path.join(__dirname, '../Uploads/temp');
@@ -41,7 +37,6 @@ const storage = multer.diskStorage({
     cb(null, uniqueName);
   },
 });
-
 const upload = multer({
   storage,
   fileFilter: (req, file, cb) => {
@@ -53,7 +48,6 @@ const upload = multer({
   },
   limits: { fileSize: 500 * 1024 * 1024 },
 });
-
 const multerErrorHandler = (err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ message: 'حجم الملف كبير جدًا! الحد الأقصى 500 ميجابايت' });
@@ -63,7 +57,6 @@ const multerErrorHandler = (err, req, res, next) => {
   if (err) return res.status(400).json({ message: err.message });
   next();
 };
-
 async function getVideoDuration(inputPath) {
   return new Promise((resolve, reject) => {
     const ffprobe = spawn(FFPROBE_PATH, [
@@ -80,7 +73,6 @@ async function getVideoDuration(inputPath) {
     });
   });
 }
-
 async function compressImage(inputPath, outputPath) {
   try {
     await sharp(inputPath)
@@ -95,7 +87,6 @@ async function compressImage(inputPath, outputPath) {
       .toFile(outputPath);
   }
 }
-
 function compressVideoInBackground(rawPath, finalPath, productId) {
   getVideoDuration(rawPath)
     .then(duration => {
@@ -142,9 +133,7 @@ function compressVideoInBackground(rawPath, finalPath, productId) {
     })
     .catch(err => console.error('[FFPROBE ERROR]', err.message));
 }
-
 // ======================= كل الـ Routes كاملة بدون أي اختصار =======================
-
 router.delete('/:id', auth, async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
@@ -185,7 +174,6 @@ router.delete('/:id', auth, async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
   try {
     const usedInOrders = await Order.distinct('selectedImage');
@@ -219,7 +207,6 @@ router.post('/cleanup-orphaned-files', auth, isAdmin, async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 router.get('/', async (req, res) => {
   try {
     const products = await Product.find({ approved: true }).populate('vendor', 'name');
@@ -228,7 +215,6 @@ router.get('/', async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 router.get('/all-products', auth, isAdmin, async (req, res) => {
   try {
     const products = await Product.find({}).populate('vendor', 'name');
@@ -237,7 +223,6 @@ router.get('/all-products', auth, isAdmin, async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 router.get('/vendor/:vendorId', async (req, res) => {
   try {
     const products = await Product.find({ vendor: req.params.vendorId, approved: true }).populate('vendor', 'name');
@@ -246,7 +231,6 @@ router.get('/vendor/:vendorId', async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 router.get('/my-products', auth, isVendor, async (req, res) => {
   try {
     const products = await Product.find({ vendor: req.user.id }).populate('vendor', 'name');
@@ -255,40 +239,33 @@ router.get('/my-products', auth, isVendor, async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
 // الـ POST الجديد - سريع جداً (أقل من 5 ثواني مهما كان عدد الصور أو الفيديوهات)
 router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => {
   console.log('بدأ رفع منتج جديد من Vendor:', req.user.id, '| عدد الملفات:', req.files?.length || 0, '| الوقت:', new Date().toLocaleString());
   let productId;
-
   try {
     const { name, type, price, quantityPerCarton, manufacturer, description } = req.body;
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل' });
     }
-
     const tempProduct = new Product({
       name, type, price: Number(price), quantityPerCarton: Number(quantityPerCarton),
       manufacturer, description, images: [], videos: [], vendor: req.user.id, approved: false
     });
     await tempProduct.save();
     productId = tempProduct._id;
-
     const datedDir = getDatedUploadDir();
     const images = [];
     const videos = [];
-
     // معالجة الملفات بدون انتظار (كل حاجة في الخلفية)
     for (const file of req.files) {
       const tempPath = file.path;
       const uniqueName = Date.now() + '-' + Math.round(Math.random() * 1E9);
-
       if (file.mimetype.startsWith('image/')) {
         const finalFileName = uniqueName + '.webp';
         const finalPath = path.join(datedDir, finalFileName);
         const relativePath = path.join(String(new Date().getFullYear()), String(new Date().getMonth() + 1).padStart(2, '0'), String(new Date().getDate()).padStart(2, '0'), finalFileName).replace(/\\/g, '/');
         images.push(relativePath);
-
         // ضغط الصورة في الخلفية
         compressImage(tempPath, finalPath)
           .then(() => fs.unlinkSync(tempPath))
@@ -297,18 +274,15 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
             if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
           });
       }
-
       if (file.mimetype.startsWith('video/')) {
         const finalFileName = uniqueName + '.mp4';
         const finalPath = path.join(datedDir, finalFileName);
         const relativePath = path.join(String(new Date().getFullYear()), String(new Date().getMonth() + 1).padStart(2, '0'), String(new Date().getDate()).padStart(2, '0'), finalFileName).replace(/\\/g, '/');
         videos.push(relativePath);
-
         fs.renameSync(tempPath, finalPath);
         compressVideoInBackground(finalPath, finalPath, productId);
       }
     }
-
     if (videos.length > 0 && images.length === 0) {
       videos.forEach(f => {
         const p = path.join(__dirname, '..', 'Uploads', f);
@@ -317,17 +291,14 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
       await Product.findByIdAndDelete(productId);
       return res.status(400).json({ message: 'يجب رفع صورة واحدة على الأقل عند رفع فيديو' });
     }
-
     const product = await Product.findByIdAndUpdate(productId, { images, videos }, { new: true }).populate('vendor', 'name');
     const io = req.app.get('io');
     if (io) io.to('admin_notifications').emit('newPendingProduct', product);
-
     console.log('تم رفع المنتج فوراً بنجاح:', product._id);
     res.status(201).json({
       ...product.toObject(),
       message: 'تم الرفع بنجاح! الصور والفيديوهات تُعالج في الخلفية وستظهر بأفضل جودة قريباً'
     });
-
   } catch (err) {
     if (productId) await Product.findByIdAndDelete(productId);
     if (req.files) req.files.forEach(f => fs.existsSync(f.path) && fs.unlinkSync(f.path));
@@ -335,7 +306,6 @@ router.post('/', auth, isVendor, upload.array('files', 10), async (req, res) => 
     res.status(400).json({ message: err.message || 'فشل إضافة المنتج' });
   }
 });
-
 // باقي الـ routes زي ما هي تمامًا (ما غيرناش فيهم حاجة)
 router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) => {
   try {
@@ -347,11 +317,9 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
       const datedDir = getDatedUploadDir();
       const newImages = [];
       const newVideos = [];
-
       for (const file of req.files) {
         const tempPath = file.path;
         const uniqueName = Date.now() + '-' + Math.round(Math.random() * 1E9);
-
         if (file.mimetype.startsWith('image/')) {
           const finalFileName = uniqueName + '.webp';
           const finalPath = path.join(datedDir, finalFileName);
@@ -359,7 +327,6 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
           newImages.push(relativePath);
           compressImage(tempPath, finalPath).then(() => fs.unlinkSync(tempPath)).catch(() => fs.unlinkSync(tempPath));
         }
-
         if (file.mimetype.startsWith('video/')) {
           const finalFileName = uniqueName + '.mp4';
           const finalPath = path.join(datedDir, finalFileName);
@@ -369,10 +336,8 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
           compressVideoInBackground(finalPath, finalPath, req.params.id);
         }
       }
-
       images = newImages.length > 0 ? newImages : images;
       videos = newVideos.length > 0 ? newVideos : videos;
-
       if (newVideos.length > 0 && newImages.length === 0 && images.length === 0) {
         newVideos.forEach(f => {
           const p = path.join(__dirname, '..', 'Uploads', f);
@@ -381,18 +346,15 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
         return res.status(400).json({ message: 'يجب رفع صورة واحدة عند رفع فيديو' });
       }
     }
-
     [...product.images, ...product.videos].forEach(f => {
       const p = path.join(__dirname, '..', 'Uploads', f);
       if (fs.existsSync(p)) fs.unlinkSync(p);
     });
-
     const updated = await Product.findOneAndUpdate(
       { _id: req.params.id, vendor: req.user.id },
       { ...req.body, images, videos },
       { new: true }
     ).populate('vendor', 'name');
-
     const io = req.app.get('io');
     if (io) io.to('public_products').emit('productUpdated', updated);
     res.json(updated);
@@ -401,7 +363,6 @@ router.put('/:id', auth, isVendor, upload.array('files', 10), async (req, res) =
     res.status(400).json({ message: err.message });
   }
 });
-
 router.put('/:id/update', auth, isVendor, async (req, res) => {
   try {
     const product = await Product.findOneAndUpdate(
@@ -417,7 +378,6 @@ router.put('/:id/update', auth, isVendor, async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 });
-
 router.put('/:id/approve', auth, isAdmin, async (req, res) => {
   try {
     const product = await Product.findByIdAndUpdate(req.params.id, { approved: true }, { new: true }).populate('vendor', 'name');
@@ -432,7 +392,6 @@ router.put('/:id/approve', auth, isAdmin, async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 });
-
 router.put('/:id/unapprove', auth, isAdmin, async (req, res) => {
   try {
     const product = await Product.findByIdAndUpdate(req.params.id, { approved: false }, { new: true }).populate('vendor', 'name');
@@ -447,6 +406,6 @@ router.put('/:id/unapprove', auth, isAdmin, async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 });
-
 router.use(multerErrorHandler);
 module.exports = router;
+

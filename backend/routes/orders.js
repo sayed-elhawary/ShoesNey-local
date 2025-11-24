@@ -9,7 +9,9 @@ const Vendor = require('../models/Vendor');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const mongoose = require('mongoose'); // مهم جدًا للـ ObjectId
+const mongoose = require('mongoose');
+
+console.log('Orders route loaded');
 
 // === إعداد Multer لتخزين الصور في مجلد Uploads (بكبيتل) ===
 const storage = multer.diskStorage({
@@ -27,35 +29,41 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-console.log('Orders route loaded');
-
-// === دالة لحساب عدد الرسائل غير المقروءة لمستخدم معين ===
+// === دالة لحساب عدد الرسائل غير المقروءة لمستخدم معين (بما في ذلك الأدمن) ===
 const calculateUnreadCount = (messages = [], userRole) => {
-  const fromField = userRole === 'vendor' ? 'customer' : 'vendor';
-  return messages.filter(msg => msg.from === fromField && !msg.isRead).length;
+  if (userRole === 'admin') {
+    // الأدمن يشوف كل الرسائل اللي مش منه
+    return messages.filter(msg => msg.from !== 'admin' && !msg.isRead).length;
+  }
+  const fromField = userRole === 'vendor' ? 'customer' : userRole === 'customer' ? 'vendor' : null;
+  return fromField ? messages.filter(msg => msg.from === fromField && !msg.isRead).length : 0;
 };
 
-// === دالة لإرسال تحديث unreadCount لكل المستخدمين المرتبطين ===
+// === دالة لإرسال تحديث unreadCount لكل المستخدمين المرتبطين + الأدمن ===
 const broadcastUnreadUpdate = async (orderId, io) => {
   try {
     const order = await Order.findById(orderId)
       .populate('user', '_id name')
       .populate('vendor', '_id name')
       .lean();
-    if (!order || !order.user || !order.vendor) {
-      console.warn(`broadcastUnreadUpdate: order/user/vendor missing for orderId=${orderId}`);
-      return;
-    }
-    const adminRoom = 'admin_room';
-    const customerRoom = `user_${order.user._id}`;
-    const vendorRoom = `user_${order.vendor._id}`;
+
+    if (!order) return;
+
     const messages = order.messages || [];
     const customerUnread = calculateUnreadCount(messages, 'customer');
     const vendorUnread = calculateUnreadCount(messages, 'vendor');
+    const adminUnread = calculateUnreadCount(messages, 'admin');
 
-    io.to(customerRoom).emit('unreadUpdate', { orderId, unreadCount: customerUnread });
-    io.to(vendorRoom).emit('unreadUpdate', { orderId, unreadCount: vendorUnread });
-    io.to(adminRoom).emit('unreadUpdate', { orderId, unreadCount: customerUnread });
+    const customerRoom = order.user ? `user_${order.user._id}` : null;
+    const vendorRoom = order.vendor ? `user_${order.vendor._id}` : null;
+    const adminRoom = 'admin_room';
+    const orderRoom = `order_${orderId}`;
+
+    if (customerRoom) io.to(customerRoom).emit('unreadUpdate', { orderId, unreadCount: customerUnread });
+    if (vendorRoom) io.to(vendorRoom).emit('unreadUpdate', { orderId, unreadCount: vendorUnread });
+    io.to(adminRoom).emit('unreadUpdate', { orderId, unreadCount: adminUnread });
+    io.to(orderRoom).emit('unreadUpdate', { orderId, unreadCount: adminUnread });
+
   } catch (err) {
     console.error('Error broadcasting unread update:', err);
   }
@@ -76,6 +84,7 @@ router.get('/', auth, async (req, res) => {
       page = 1,
       limit = 20
     } = req.query;
+
     let query = {};
 
     if (startDate || endDate) {
@@ -115,13 +124,12 @@ router.get('/', auth, async (req, res) => {
 
     if (unreadOnly === 'true') {
       const role = req.user.role;
-      const fromField = role === 'vendor' ? 'customer' : 'vendor';
-      query['messages'] = {
-        $elemMatch: {
-          from: fromField,
-          isRead: false
-        }
-      };
+      if (role === 'admin') {
+        query['messages'] = { $elemMatch: { from: { $ne: 'admin' }, isRead: false } };
+      } else {
+        const fromField = role === 'vendor' ? 'customer' : 'vendor';
+        query['messages'] = { $elemMatch: { from: fromField, isRead: false } };
+      }
     }
 
     if (req.user.role === 'admin' && vendorName) {
@@ -154,6 +162,7 @@ router.get('/', auth, async (req, res) => {
     const limitNum = parseInt(limit) || 20;
     const skip = (parseInt(page) - 1) * limitNum;
     ordersQuery = ordersQuery.skip(skip).limit(limitNum);
+
     let orders = await ordersQuery.lean();
 
     orders = orders.map(order => {
@@ -169,8 +178,10 @@ router.get('/', auth, async (req, res) => {
       } else {
         safeOrder.product.vendor = safeOrder.product.vendor || { name: safeOrder.vendorName || 'غير معروف' };
       }
+
       const unreadCount = calculateUnreadCount(safeOrder.messages, req.user.role);
       safeOrder.unreadCount = unreadCount;
+
       return safeOrder;
     });
 
@@ -183,7 +194,7 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-// === إضافة طلب جديد - بدون نسخ ملفات (الحل النهائي) ===
+// === إضافة طلب جديد ===
 router.post('/', auth, async (req, res) => {
   console.log('Received token: Token exists');
   console.log('Decoded token:', { id: req.user.id, role: req.user.role });
@@ -212,7 +223,7 @@ router.post('/', auth, async (req, res) => {
       quantity: Number(quantity),
       address,
       status: 'pending',
-      selectedImage: selectedImage, // نخزن المسار النسبي زي ما هو (مثل: 2025/11/18/image.webp)
+      selectedImage: selectedImage,
       productName: product.name,
       vendorName: product.vendor.name,
       orderNumber: Date.now().toString().slice(-6),
@@ -228,13 +239,14 @@ router.post('/', auth, async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
+      const orderRoom = `order_${order._id}`;
       io.to(`vendor_${product.vendor._id}`).emit('newOrder', populatedOrder);
       io.to('admin_room').emit('newOrder', populatedOrder);
+      io.to(orderRoom).emit('newOrder', populatedOrder); // الأدمن يشوفها في الغرفة
     }
 
     console.log('تم إنشاء الطلب بنجاح بدون نسخ ملفات:', order._id);
     res.status(201).json(populatedOrder);
-
   } catch (err) {
     console.error('Error creating order:', err);
     res.status(500).json({ message: 'فشل إنشاء الطلب', error: err.message });
@@ -273,7 +285,8 @@ router.put('/:id/status', auth, async (req, res) => {
     }
 
     const io = req.app.get('io');
-    io.to(`order_${req.params.id}`).emit('messagesUpdated', populated.messages || []);
+    const room = `order_${req.params.id}`;
+    io.to(room).emit('messagesUpdated', populated.messages || []);
     await broadcastUnreadUpdate(req.params.id, io);
 
     res.json({ message: 'تم تحديث الحالة', order: populated });
@@ -304,6 +317,7 @@ router.put('/:id', auth, async (req, res) => {
 
     if (quantity !== undefined) order.quantity = parseInt(quantity);
     if (address !== undefined) order.address = address;
+
     await order.save();
 
     const populated = await Order.findById(order._id)
@@ -318,7 +332,7 @@ router.put('/:id', auth, async (req, res) => {
   }
 });
 
-// === حذف طلب - آمن 100% - لا يمسح الصورة لأنها مشتركة ===
+// === حذف طلب ===
 router.delete('/:id', auth, async (req, res) => {
   try {
     const order = await Order.findById(req.params.id);
@@ -333,7 +347,6 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: 'غير مصرح' });
     }
 
-    // ما بنحذفش الصورة لأنها مشتركة بين المنتج وكل الطلبات
     await Order.findByIdAndDelete(req.params.id);
 
     const io = req.app.get('io');
@@ -348,7 +361,7 @@ router.delete('/:id', auth, async (req, res) => {
   }
 });
 
-// === إضافة رسالة ===
+// === إضافة رسالة (الأدمن يقدر يرسل!) ===
 router.post('/:id/message', auth, upload.single('image'), async (req, res) => {
   try {
     const order = await Order.findById(req.params.id)
@@ -371,6 +384,8 @@ router.post('/:id/message', auth, upload.single('image'), async (req, res) => {
       from = 'vendor';
     } else if (req.user.role === 'customer' && order.user._id.toString() === req.user.id) {
       from = 'customer';
+    } else if (req.user.role === 'admin') {
+      from = 'admin'; // الأدمن يقدر يرسل
     } else {
       return res.status(403).json({ message: 'غير مصرح' });
     }
@@ -387,9 +402,11 @@ router.post('/:id/message', auth, upload.single('image'), async (req, res) => {
     order.messages.push(messageObj);
     await order.save();
 
-    const recipientId = from === 'vendor' ? order.user._id.toString() : order.vendor._id.toString();
+    const recipientId = from === 'vendor' ? order.user._id.toString() : 
+                        from === 'customer' ? order.vendor._id.toString() : null;
+
     const onlineUsers = req.app.get('onlineUsers') || new Set();
-    if (onlineUsers.has(recipientId)) {
+    if (recipientId && onlineUsers.has(recipientId)) {
       order.messages[order.messages.length - 1].isDelivered = true;
       await order.save();
     }
@@ -419,7 +436,8 @@ router.post('/:id/message', auth, upload.single('image'), async (req, res) => {
   }
 });
 
-// === تحديث قراءة الرسائل ===
+// === تحديث قراءة الرسائل (الأدمن كمان) ===
+// === تحديث قراءة الرسائل (الأدمن ما يأثرش على isRead للآخرين) ===
 router.post('/:id/markRead', auth, async (req, res) => {
   try {
     const order = await Order.findById(req.params.id).populate('vendor', '_id');
@@ -429,20 +447,31 @@ router.post('/:id/markRead', auth, async (req, res) => {
     const role = req.user.role;
     const isAuthorized =
       (role === 'customer' && order.user.toString() === req.user.id) ||
-      (role === 'vendor' && order.vendor._id.toString() === req.user.id);
+      (role === 'vendor' && order.vendor._id.toString() === req.user.id) ||
+      role === 'admin';
 
     if (!isAuthorized) {
       return res.status(403).json({ message: 'غير مصرح' });
     }
 
-    const from = role === 'customer' ? 'vendor' : 'customer';
     let updated = false;
     for (let msg of order.messages) {
-      if (msg.from === from) {
+      // الأدمن ما يغيرش حالة القراءة أبدًا عند الآخرين
+      if (role === 'admin') {
+        if (!msg.isDelivered) { 
+          msg.isDelivered = true; 
+          updated = true; 
+        }
+        continue; // ما نلمس isRead خالص
+      }
+
+      // العميل والتاجر بس هما اللي يقدروا يعلموا الرسايل كمقروءة
+      if (msg.from !== role) {
         if (!msg.isDelivered) { msg.isDelivered = true; updated = true; }
         if (!msg.isRead) { msg.isRead = true; updated = true; }
       }
     }
+
     if (updated) await order.save();
 
     const io = req.app.get('io');
@@ -460,5 +489,4 @@ router.post('/:id/markRead', auth, async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 });
-
 module.exports = router;

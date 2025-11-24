@@ -48,7 +48,7 @@ const Orders = () => {
     }
   }, [newImage]);
 
-  // التمرير للأسفل (محسّن ليعمل للعميل والتاجر)
+  // التمرير للأسفل (محسّن ليعمل للعميل والتاجر والأدمن)
   const scrollToBottom = useCallback(() => {
     if (chatContainerRef.current) {
       setTimeout(() => {
@@ -76,20 +76,42 @@ const Orders = () => {
     }
   }, [isChatManuallyOpened]);
 
-  // Socket.IO Connection
+  // Socket.IO Connection + دعم كامل للأدمن
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
+
     try {
       const payload = JSON.parse(atob(token.split('.')[1]));
+      const userRole = payload.role || 'user';
+
       socketRef.current = io(process.env.REACT_APP_API_URL, { autoConnect: false });
       const socket = socketRef.current;
+
       socket.connect();
-      socket.emit('authenticate', { userId: payload.id, role: payload.role });
+      socket.emit('authenticate', { userId: payload.id, role: userRole });
+
       socket.on('connect', () => {
-        console.log('Socket connected');
-        if (currentOrderIdRef.current) socket.emit('joinOrder', currentOrderIdRef.current);
+        console.log('Socket connected - Role:', userRole);
+
+        // الأدمن ينضم تلقائيًا لكل الطلبات الموجودة
+        if (userRole === 'admin') {
+          axios.get(`${process.env.REACT_APP_API_URL}/api/orders?limit=5000`, {
+            headers: { Authorization: `Bearer ${token}` }
+          }).then(res => {
+            const allOrders = res.data.orders || [];
+            allOrders.forEach(order => {
+              socket.emit('joinOrder', order._id);
+            });
+            console.log(`Admin joined ${allOrders.length} order rooms`);
+          }).catch(() => {});
+        }
+
+        if (currentOrderIdRef.current) {
+          socket.emit('joinOrder', currentOrderIdRef.current);
+        }
       });
+
       return () => socket.disconnect();
     } catch (e) {
       localStorage.clear();
@@ -97,10 +119,11 @@ const Orders = () => {
     }
   }, [navigate]);
 
-  // Polling كل 3 ثواني لتحديث عدد الرسائل غير المقروءة
+  // Polling لتحديث عدد الرسائل غير المقروءة (للجميع بما فيهم الأدمن)
   const fetchUnreadOrders = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
+
     axios.get(`${process.env.REACT_APP_API_URL}/api/orders?unreadOnly=true`, {
       headers: { Authorization: `Bearer ${token}` },
     }).then(res => {
@@ -110,6 +133,7 @@ const Orders = () => {
         newOrders.forEach(o => map.set(o._id, { ...map.get(o._id), ...o }));
         return Array.from(map.values());
       });
+
       const hasUnread = newOrders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
       setShowFloatingChatButton(hasUnread && !isChatManuallyOpened);
     }).catch(err => {
@@ -122,25 +146,35 @@ const Orders = () => {
 
   useEffect(() => {
     const role = getUserRole();
-    if (role === 'customer' || role === 'vendor') {
+    if (['customer', 'vendor', 'admin'].includes(role)) {
       fetchUnreadOrders();
       pollingIntervalRef.current = setInterval(fetchUnreadOrders, 3000);
     }
     return () => clearInterval(pollingIntervalRef.current);
   }, [fetchUnreadOrders]);
 
-  // Socket listeners
+  // Socket listeners - تحديث الرسائل في الوقت الفعلي
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
+
     const userRole = getUserRole();
 
     const handleMessagesUpdated = ({ orderId, messages }) => {
-      const unreadCount = messages.filter(m => !m.isRead && m.from !== userRole).length;
-      setOrders(prev => prev.map(o => o._id === orderId ? { ...o, messages, unreadCount } : o));
+      const unreadCount = messages.filter(m => 
+        !m.isRead && m.from !== userRole && (userRole !== 'admin' || m.from !== 'admin')
+      ).length;
+
+      setOrders(prev => prev.map(o => 
+        o._id === orderId ? { ...o, messages, unreadCount } : o
+      ));
 
       if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
-        setSelectedOrderForMessages(prev => ({ ...prev, messages: messages || [], unreadCount: 0 }));
+        setSelectedOrderForMessages(prev => ({ 
+          ...prev, 
+          messages: messages || [], 
+          unreadCount: 0 
+        }));
         if (!isAtBottom()) {
           setShowNewMessageBanner(true);
         } else {
@@ -153,7 +187,7 @@ const Orders = () => {
     return () => socket.off('messagesUpdated', handleMessagesUpdated);
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
 
-  // الانضمام للغرفة + تحديد كمقروء + تمرير للأسفل (للجميع)
+  // الانضمام للغرفة + تحديد كمقروء + تمرير للأسفل
   useEffect(() => {
     if (!isChatManuallyOpened || !selectedOrderForMessages || selectedOrderForMessages.isGrouped) {
       if (currentOrderIdRef.current && socketRef.current) {
@@ -180,9 +214,8 @@ const Orders = () => {
       }));
     }).catch(() => {});
 
-    // تمرير للأسفل للعميل والتاجر من أول مرة
     if (isFirstOpenRef.current) {
-      setTimeout(scrollToBottom, 300); // تأخير بسيط لضمان تحميل الرسائل
+      setTimeout(scrollToBottom, 300);
       isFirstOpenRef.current = false;
     }
 
@@ -207,6 +240,7 @@ const Orders = () => {
       navigate('/login');
       return;
     }
+
     let url = `${process.env.REACT_APP_API_URL}/api/orders`;
     const params = new URLSearchParams();
     if (vendorSearch) params.append('vendorName', vendorSearch);
@@ -324,9 +358,11 @@ const Orders = () => {
       if (statusFilters.shipped) params.append('status', 'shipped');
       if (statusFilters.delivered) params.append('status', 'delivered');
       if (params.toString()) url += `?${params.toString()}`;
+
       const res = await axios.get(url, { headers: { Authorization: `Bearer ${token}` } });
       const allOrders = res.data.orders || res.data;
       const grouped = groupOrders(allOrders, getUserRole());
+
       const doc = new Document({
         sections: [{
           children: [
@@ -367,6 +403,7 @@ const Orders = () => {
           ],
         }],
       });
+
       const blob = await Packer.toBlob(doc);
       saveAs(blob, 'orders.docx');
     } catch (error) {
@@ -378,9 +415,11 @@ const Orders = () => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
+
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
+
     try {
       await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
@@ -405,7 +444,7 @@ const Orders = () => {
     setShowFloatingChatButton(false);
     setIsChatManuallyOpened(true);
     setShowNewMessageBanner(false);
-    isFirstOpenRef.current = true; // مهم جدًا للتمرير أول مرة
+    isFirstOpenRef.current = true;
   };
 
   const closeMessages = () => {
@@ -442,27 +481,32 @@ const Orders = () => {
       <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold mb-8 text-center bg-clip-text text-transparent bg-gradient-to-r from-red-400 to-red-600 drop-shadow-lg">
         قائمة الطلبات
       </h1>
+
       {error && (
         <div className="w-full max-w-4xl bg-red-900/90 text-white p-4 rounded-2xl mb-6 text-center font-medium shadow-2xl flex justify-between items-center">
           {error}
           <button onClick={() => setError(null)} className="text-xl font-bold">×</button>
         </div>
       )}
+
       {userRole !== 'customer' && (
         <div className="w-full max-w-7xl mb-8 bg-[#242526] p-6 rounded-2xl shadow-2xl border border-gray-700">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 mb-6">
             <input type="text" placeholder="ابحث باسم التاجر" value={vendorSearch} onChange={(e) => setVendorSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
             <input type="text" placeholder="ابحث برقم الهاتف" value={phoneSearch} onChange={(e) => setPhoneSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
             <input type="text" placeholder="ابحث برقم الطلب" value={orderNumberSearch} onChange={(e) => setOrderNumberSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
-            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
+            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-notice focus:ring-2 focus:ring-red-500 transition" />
             <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
           </div>
+
           <div className="flex flex-wrap items-center gap-4 mb-6">
             <span className="text-gray-300 font-medium">فلتر الحالة:</span>
             {['rejected', 'shipped', 'delivered'].map(status => (
               <label key={status} className="flex items-center space-x-2 space-x-reverse cursor-pointer">
                 <input type="checkbox" checked={statusFilters[status]} onChange={(e) => setStatusFilters(prev => ({ ...prev, [status]: e.target.checked }))} className="w-5 h-5 text-red-600 rounded focus:ring-red-500 accent-red-600" />
-                <span className="text-white">{status === 'rejected' ? 'مرفوض' : status === 'shipped' ? 'جاري الشحن' : 'تم التسليم'}</span>
+                <span className="text-white">
+                  {status === 'rejected' ? 'مرفوض' : status === 'shipped' ? 'جاري الشحن' : 'تم التسليم'}
+                </span>
               </label>
             ))}
             <label className="flex items-center space-x-2 space-x-reverse cursor-pointer">
@@ -470,14 +514,17 @@ const Orders = () => {
               <span className="text-white">الطلبات التي بها رسائل غير مقروءة فقط</span>
             </label>
           </div>
+
           <div className="flex flex-wrap gap-4">
             <button onClick={fetchOrders} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl text-lg">بحث</button>
             <button onClick={exportToWord} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl text-lg">تصدير إلى Word</button>
           </div>
         </div>
       )}
+
       {loading && <p className="text-2xl text-gray-400 py-12">جاري التحميل...</p>}
       {!loading && displayOrders.length === 0 && <p className="text-2xl text-gray-400 py-12">لا توجد طلبات حالياً.</p>}
+
       {!loading && displayOrders.length > 0 && (
         <div className="w-full max-w-7xl overflow-x-auto bg-[#242526] rounded-2xl shadow-2xl border border-gray-700">
           <table className="min-w-full divide-y divide-gray-700">
@@ -526,19 +573,26 @@ const Orders = () => {
                   </td>
                   <td className="py-4 px-6 text-center">
                     {!order.isGrouped && (
-                      <button onClick={() => openMessages(order)} className={`relative w-12 h-12 rounded-full flex items-center justify-center text-red-400 font-bold shadow-lg text-lg bg-gradient-to-r ${order.unreadCount > 0 ? 'from-red-600 to-red-800' : 'from-gray-600 to-gray-800'}`}>
-                        <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <button 
+                        onClick={() => openMessages(order)} 
+                        className={`relative w-12 h-12 rounded-full flex items-center justify-center font-bold shadow-lg text-lg transition-all ${
+                          order.unreadCount > 0 
+                            ? 'bg-gradient-to-r from-red-600 to-red-800 animate-pulse scale-110' 
+                            : 'bg-gradient-to-r from-gray-600 to-gray-800'
+                        }`}
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                         </svg>
                         {order.unreadCount > 0 && (
-                          <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center">
+                          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full w-6 h-6 flex items-center justify-center animate-bounce">
                             {order.unreadCount > 99 ? '99+' : order.unreadCount}
                           </span>
                         )}
                       </button>
                     )}
                     {order.isGrouped && order.unreadCount > 0 && (
-                      <div className="text-red-500 font-bold">{order.unreadCount} رسائل جديدة</div>
+                      <div className="text-red-500 font-bold text-lg">{order.unreadCount} رسائل جديدة</div>
                     )}
                   </td>
                   <td className="py-4 px-6">
@@ -571,6 +625,7 @@ const Orders = () => {
           </table>
         </div>
       )}
+
       {!loading && total > limit && (
         <div className="flex justify-center items-center gap-6 mt-8">
           <button onClick={() => setPage(prev => Math.max(1, prev - 1))} disabled={page === 1} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg">السابق</button>
@@ -578,7 +633,8 @@ const Orders = () => {
           <button onClick={() => setPage(prev => prev + 1)} disabled={page * limit >= total} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg">التالي</button>
         </div>
       )}
-      {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
+
+      {(userRole === 'customer' || userRole === 'vendor' || userRole === 'admin') && totalUnread > 0 && showFloatingChatButton && (
         <button
           onClick={() => {
             const orderWithUnread = orders.find(o => o.unreadCount > 0 && !o.isGrouped);
@@ -594,6 +650,7 @@ const Orders = () => {
           </span>
         </button>
       )}
+
       {editOrder && !editOrder.isGrouped && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
           <div className="bg-[#242526] p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-md">
@@ -609,6 +666,7 @@ const Orders = () => {
           </div>
         </div>
       )}
+
       {selectedOrderForMessages && isChatManuallyOpened && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
@@ -622,21 +680,33 @@ const Orders = () => {
                 </button>
               </div>
             )}
+
             <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
               طلب #{selectedOrderForMessages.orderNumber}
             </h2>
+
             <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner">
               {selectedOrderForMessages.messages?.length > 0 ? (
                 <div className="space-y-4">
                   {selectedOrderForMessages.messages.map((msg, index) => {
-                    const isMyMessage = msg.from === userRole;
+                    const isMyMessage = msg.from === userRole || (userRole === 'admin' && msg.from === 'admin');
                     const senderName = msg.from === 'vendor'
                       ? (selectedOrderForMessages.vendorName || 'التاجر')
+                      : msg.from === 'admin' ? 'الأدمن' 
                       : (selectedOrderForMessages.user?.name || 'العميل');
+
                     return (
                       <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
-                        <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${isMyMessage ? 'bg-gradient-to-r from-red-600 to-red-800 text-white' : 'bg-gray-700 text-white'}`}>
-                          <p className="font-bold text-sm opacity-90">{msg.from === 'vendor' ? 'التاجر' : 'العميل'}: {senderName}</p>
+                        <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${ 
+                          isMyMessage 
+                            ? userRole === 'admin' 
+                              ? 'bg-gradient-to-r from-purple-600 to-purple-800 text-white' 
+                              : 'bg-gradient-to-r from-red-600 to-red-800 text-white'
+                            : 'bg-gray-700 text-white'
+                        }`}>
+                          <p className="font-bold text-sm opacity-90">
+                            {msg.from === 'vendor' ? 'التاجر' : msg.from === 'admin' ? 'الأدمن' : 'العميل'}: {senderName}
+                          </p>
                           {msg.text && <p className="mt-2 text-lg">{msg.text}</p>}
                           {msg.image && (
                             <img
@@ -659,11 +729,23 @@ const Orders = () => {
                 <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
               )}
             </div>
-            {(userRole === 'vendor' || userRole === 'customer') && (
+
+            {(userRole === 'vendor' || userRole === 'customer' || userRole === 'admin') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
-                <textarea placeholder="اكتب رسالتك هنا..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" rows="4" />
+                <textarea 
+                  placeholder="اكتب رسالتك هنا..." 
+                  value={newMessage} 
+                  onChange={(e) => setNewMessage(e.target.value)} 
+                  className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" 
+                  rows="4" 
+                />
                 <div className="flex items-center gap-4">
-                  <input type="file" accept="image/*" onChange={(e) => setNewImage(e.target.files[0] || null)} className="text-sm text-gray-300 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:bg-red-600 file:text-white hover:file:bg-red-700" />
+                  <input 
+                    type="file" 
+                    accept="image/*" 
+                    onChange={(e) => setNewImage(e.target.files[0] || null)} 
+                    className="text-sm text-gray-300 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:bg-red-600 file:text-white hover:file:bg-red-700" 
+                  />
                   {newImagePreview && (
                     <div className="relative">
                       <img src={newImagePreview} alt="معاينة" className="w-24 h-24 object-cover rounded-xl shadow-lg" />
@@ -674,10 +756,12 @@ const Orders = () => {
                 <button type="submit" className="w-full py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl text-lg">إرسال الرسالة</button>
               </form>
             )}
+
             <button onClick={closeMessages} className="w-full mt-4 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-gray-700 to-gray-900 shadow-xl text-lg">إغلاق</button>
           </div>
         </div>
       )}
+
       {selectedMedia && (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl max-h-full" onClick={(e) => e.stopPropagation()}>
