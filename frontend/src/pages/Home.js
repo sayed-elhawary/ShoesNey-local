@@ -1,4 +1,3 @@
-// frontend/src/pages/Home.js
 import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -20,6 +19,7 @@ const Home = () => {
   const [error, setError] = useState('');
   const [previousOrders, setPreviousOrders] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
   // Chat states
   const [orders, setOrders] = useState([]);
   const [selectedOrderForMessages, setSelectedOrderForMessages] = useState(null);
@@ -28,15 +28,44 @@ const Home = () => {
   const [newImagePreview, setNewImagePreview] = useState(null);
   const [isChatManuallyOpened, setIsChatManuallyOpened] = useState(false);
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
-  // جديد: علامة "رسالة جديدة" زي الواتساب
   const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
 
+  // Refs
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
   const isFirstOpenRef = useRef(true);
-  const pollingIntervalRef = useRef(null); // ← جديد: لتحديث الرسائل كل 3 ثواني
+  const pollingIntervalRef = useRef(null);
+  const previousUnreadCountRef = useRef(0); // لحساب الرسائل الجديدة
+  const notificationSoundRef = useRef(null); // صوت التنبيه
+
   const navigate = useNavigate();
+
+  // تحميل صوت التنبيه
+  useEffect(() => {
+    notificationSoundRef.current = new Audio('/messenger.mp3');
+    notificationSoundRef.current.preload = 'auto';
+  }, []);
+
+  // تشغيل الصوت عند زيادة عدد الرسائل غير المقروءة
+  const playNotificationSound = useCallback(() => {
+    if (notificationSoundRef.current) {
+      notificationSoundRef.current.currentTime = 0;
+      notificationSoundRef.current.play().catch(e => {
+        console.log('تم منع تشغيل الصوت (يتطلب تفاعل المستخدم)', e);
+      });
+    }
+  }, []);
+
+  // تتبع عدد الرسائل غير المقروءة وتشغيل الصوت عند الزيادة
+  useEffect(() => {
+    const totalUnread = orders.reduce((acc, o) => acc + (o.unreadCount || 0), 0);
+
+    if (totalUnread > previousUnreadCountRef.current && previousUnreadCountRef.current !== 0) {
+      playNotificationSound();
+    }
+    previousUnreadCountRef.current = totalUnread;
+  }, [orders, playNotificationSound]);
 
   // Image preview
   useEffect(() => {
@@ -64,7 +93,6 @@ const Home = () => {
     }
   }, []);
 
-  // كشف إذا كان المستخدم في الأسفل
   const isAtBottom = () => {
     if (!chatContainerRef.current) return true;
     const c = chatContainerRef.current;
@@ -144,11 +172,13 @@ const Home = () => {
       const socket = socketRef.current;
       socket.connect();
       socket.emit('authenticate', { userId: payload.id, role: payload.role });
+
       socket.on('connect', () => {
         console.log('Socket connected');
         fetchProducts();
         if (currentOrderIdRef.current) socket.emit('joinOrder', currentOrderIdRef.current);
       });
+
       socket.on('productUpdated', (updatedProduct) => {
         setProducts(prev => {
           const exists = prev.some(p => p._id === updatedProduct._id);
@@ -174,10 +204,12 @@ const Home = () => {
           return list.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
         });
       });
+
       socket.on('productDeleted', ({ _id }) => {
         setProducts(prev => prev.filter(p => p._id !== _id));
         setFilteredProducts(prev => prev.filter(p => p._id !== _id));
       });
+
       return () => socket.disconnect();
     } catch (e) {
       localStorage.clear();
@@ -185,18 +217,15 @@ const Home = () => {
     }
   }, [navigate, fetchProducts, filterType, priceRange]);
 
-  // دالة جلب الطلبات التي بها رسائل غير مقروءة (تُستخدم في البولينج والسوكت)
+  // جلب الطلبات التي بها رسائل غير مقروءة
   const fetchUnreadOrders = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
-
     axios.get(`${process.env.REACT_APP_API_URL}/api/orders?unreadOnly=true`, {
       headers: { Authorization: `Bearer ${token}` },
     }).then(res => {
       const newOrders = res.data.orders || [];
       setOrders(newOrders);
-
-      // تحديث ظهور أيقونة الشات بناءً على وجود رسائل غير مقروءة
       const hasUnread = newOrders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
       setShowFloatingChatButton(hasUnread);
     }).catch(err => {
@@ -207,18 +236,16 @@ const Home = () => {
     });
   }, [navigate]);
 
-  // البولينج كل 3 ثواني لتحديث عدد الرسائل غير المقروءة تلقائيًا (حتى لو السوكت مش شغال)
+  // بولينج كل 3 ثواني
   useEffect(() => {
     const token = localStorage.getItem('token');
     const role = localStorage.getItem('role');
-
     if (!token || !['customer', 'vendor'].includes(role)) return;
 
-    fetchUnreadOrders(); // جلب فوري عند التحميل
-
+    fetchUnreadOrders();
     pollingIntervalRef.current = setInterval(() => {
       fetchUnreadOrders();
-    }, 3000); // كل 3 ثواني
+    }, 3000);
 
     return () => {
       if (pollingIntervalRef.current) {
@@ -228,10 +255,11 @@ const Home = () => {
     };
   }, [fetchUnreadOrders]);
 
-  // Global message listeners (يظل يعمل مع السوكت للتحديث الفوري إذا وصل)
+  // Global message listeners
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
+
     const userRole = getUserRole();
 
     const handleMessagesUpdated = ({ orderId, messages }) => {
@@ -257,7 +285,6 @@ const Home = () => {
       if (selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => ({ ...prev, unreadCount }));
       }
-      // تحديث أيقونة الشات
       const hasAnyUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped) || unreadCount > 0;
       setShowFloatingChatButton(hasAnyUnread && !isChatManuallyOpened);
     };
@@ -280,9 +307,11 @@ const Home = () => {
       }
       return;
     }
+
     const orderId = selectedOrderForMessages._id;
     currentOrderIdRef.current = orderId;
     socketRef.current.emit('joinOrder', orderId);
+
     const token = localStorage.getItem('token');
     axios.post(`${process.env.REACT_APP_API_URL}/api/orders/${orderId}/markRead`, {}, {
       headers: { Authorization: `Bearer ${token}` }
@@ -306,20 +335,23 @@ const Home = () => {
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
 
-  // تمرير تلقائي عند تغيير الرسائل إذا كان في الأسفل
+  // Scroll عند وصول رسائل جديدة
   useLayoutEffect(() => {
     if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
       scrollToBottom();
     }
-}, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
+  }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
+
   // Send message
   const handleSendMessage = async (e) => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
+
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
+
     try {
       await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
@@ -394,7 +426,6 @@ const Home = () => {
     }
   }, [cart, userRole]);
 
-  // Add to cart
   const addToCart = (product) => {
     const currentIdx = currentMediaIndex[product._id] || 0;
     const videosCount = product.videos?.length || 0;
@@ -425,13 +456,13 @@ const Home = () => {
     setCart(prev => prev.filter(i => !(i.product._id === id && i.selectedImage === img)));
   };
 
-  // Submit order
   const handleOrderSubmit = () => {
     if (isSubmitting || !orderForm.address) return;
     const token = localStorage.getItem('token');
     const userId = localStorage.getItem('userId');
     if (!token || !userId) return navigate('/login');
     if (previousOrders.length > 0 && !window.confirm('لقد طلبت سابقًا، هل تريد الطلب مجددًا؟')) return;
+
     setIsSubmitting(true);
     const promises = cart.map(item => axios.post(`${process.env.REACT_APP_API_URL}/api/orders`, {
       product: item.product._id,
@@ -441,6 +472,7 @@ const Home = () => {
       address: orderForm.address,
       selectedImage: item.selectedImage
     }, { headers: { Authorization: `Bearer ${token}` }}));
+
     Promise.all(promises)
       .then(() => {
         alert('تم الطلب بنجاح!');
@@ -457,7 +489,6 @@ const Home = () => {
       .finally(() => setIsSubmitting(false));
   };
 
-  // Media functions
   const openMedia = (file, type) => {
     setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
   };
@@ -532,6 +563,7 @@ const Home = () => {
         <div className="absolute top-0 left-0 w-96 h-96 bg-red-900 rounded-full" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800 rounded-full" />
       </div>
+
       <div className="relative z-10 max-w-7xl mx-auto p-4 pb-32">
         <div className="flex flex-col sm:flex-row justify-between items-center mb-8 gap-4">
           <select value={filterType} onChange={e => setFilterType(e.target.value)}
@@ -550,7 +582,6 @@ const Home = () => {
           </div>
         </div>
 
-        {/* الكروت */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {filteredProducts.length === 0 ? (
             <p className="col-span-full text-center text-slate-400 text-xl">لا توجد منتجات...</p>
@@ -560,6 +591,7 @@ const Home = () => {
               const allMedia = getAllMedia(product);
               const currentIdx = currentMediaIndex[product._id] || 0;
               const videosLength = product.videos?.length || 0;
+
               return (
                 <div key={product._id} className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden flex flex-col h-full">
                   <div className="relative aspect-square bg-slate-800 cursor-pointer overflow-hidden group" onClick={() => openMedia(currentMedia.file, currentMedia.type)}>
@@ -586,6 +618,7 @@ const Home = () => {
                       </div>
                     )}
                   </div>
+
                   {allMedia.length > 1 && (
                     <div className="p-3 bg-slate-800 border-t border-slate-700">
                       <div className="flex justify-center gap-2 flex-wrap">
@@ -607,6 +640,7 @@ const Home = () => {
                       </div>
                     </div>
                   )}
+
                   <div className="p-5 text-right space-y-3 flex-1 flex flex-col justify-between">
                     <div>
                       <h2 className="text-xl font-bold text-red-500 line-clamp-2">{product.name}</h2>
@@ -706,17 +740,13 @@ const Home = () => {
         </div>
       )}
 
-      {/* Chat Modal مع علامة رسالة جديدة */}
+      {/* Chat Modal */}
       {isChatManuallyOpened && selectedOrderForMessages && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
-            {/* علامة "رسالة جديدة" */}
             {showNewMessageBanner && (
               <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-50">
-                <button
-                  onClick={scrollToBottom}
-                  className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition"
-                >
+                <button onClick={scrollToBottom} className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition">
                   رسالة جديدة
                   <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
@@ -727,18 +757,12 @@ const Home = () => {
             <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
               طلب #{selectedOrderForMessages.orderNumber}
             </h2>
-            <div
-              ref={chatContainerRef}
-              onScroll={handleChatScroll}
-              className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner"
-            >
+            <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner">
               {selectedOrderForMessages.messages && selectedOrderForMessages.messages.length > 0 ? (
                 <div className="space-y-4">
                   {selectedOrderForMessages.messages.map((msg, index) => {
                     const isMyMessage = msg.from === userRole;
-                    const senderName = msg.from === 'vendor'
-                      ? (selectedOrderForMessages.vendorName || 'تاجر')
-                      : (selectedOrderForMessages.user?.name || 'زائر');
+                    const senderName = msg.from === 'vendor' ? (selectedOrderForMessages.vendorName || 'تاجر') : (selectedOrderForMessages.user?.name || 'زائر');
                     return (
                       <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
                         <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${isMyMessage ? 'bg-gradient-to-r from-red-600 to-red-800 text-white' : 'bg-gray-700 text-white'}`}>
@@ -747,12 +771,7 @@ const Home = () => {
                           </p>
                           {msg.text && <p className="mt-2 text-lg">{msg.text}</p>}
                           {msg.image && (
-                            <img
-                              src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`}
-                              alt="صورة الرسالة"
-                              className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition"
-                              onClick={(e) => { e.stopPropagation(); openMedia(msg.image, 'image'); }}
-                            />
+                            <img src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`} alt="صورة الرسالة" className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition" onClick={(e) => { e.stopPropagation(); openMedia(msg.image, 'image'); }} />
                           )}
                           <div className="flex items-center justify-between mt-3 text-xs opacity-70">
                             <p>{new Date(msg.timestamp).toLocaleString('ar-EG')}</p>
@@ -769,13 +788,7 @@ const Home = () => {
             </div>
             {(userRole === 'vendor' || userRole === 'customer') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
-                <textarea
-                  placeholder="اكتب رسالتك هنا..."
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none"
-                  rows="4"
-                />
+                <textarea placeholder="اكتب رسالتك هنا..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" rows="4" />
                 <div className="flex items-center gap-4">
                   <input type="file" accept="image/*" onChange={(e) => setNewImage(e.target.files[0] || null)} className="text-sm text-gray-300 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:bg-red-600 file:text-white hover:file:bg-red-700" />
                   {newImagePreview && (
@@ -797,10 +810,13 @@ const Home = () => {
         </div>
       )}
 
-      {/* Floating Chat Button - يتحدث كل 3 ثواني تلقائيًا */}
+      {/* Floating Chat Button مع الصوت */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <button
-          onClick={() => openMessages(orders.find(o => o.unreadCount > 0 && !o.isGrouped) || orders[0])}
+          onClick={() => {
+            const orderWithUnread = orders.find(o => o.unreadCount > 0 && !o.isGrouped);
+            openMessages(orderWithUnread || orders[0]);
+          }}
           className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-gradient-to-r from-red-600 to-red-700 rounded-full shadow-2xl flex items-center justify-center animate-pulse"
         >
           <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">

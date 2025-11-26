@@ -23,7 +23,7 @@ const VendorProducts = () => {
   const [previousOrders, setPreviousOrders] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Chat states - نفس التصليح النهائي من Orders.js
+  // Chat States - تمامًا مثل Home.js
   const [orders, setOrders] = useState([]);
   const [selectedOrderForMessages, setSelectedOrderForMessages] = useState(null);
   const [newMessage, setNewMessage] = useState('');
@@ -33,14 +33,43 @@ const VendorProducts = () => {
   const [showFloatingChatButton, setShowFloatingChatButton] = useState(true);
   const [showNewMessageBanner, setShowNewMessageBanner] = useState(false);
 
+  // Refs
   const socketRef = useRef(null);
   const currentOrderIdRef = useRef(null);
   const chatContainerRef = useRef(null);
-  const isFirstOpenRef = useRef(true); // مهم للتمرير أول مرة
+  const isFirstOpenRef = useRef(true);
   const pollingIntervalRef = useRef(null);
+  const previousUnreadCountRef = useRef(0);
+  const notificationSoundRef = useRef(null);
+
   const navigate = useNavigate();
 
-  // Image preview
+  // تحميل صوت التنبيه
+  useEffect(() => {
+    notificationSoundRef.current = new Audio('/messenger.mp3');
+    notificationSoundRef.current.preload = 'auto';
+  }, []);
+
+  // تشغيل الصوت عند وصول رسالة جديدة
+  const playNotificationSound = useCallback(() => {
+    if (notificationSoundRef.current) {
+      notificationSoundRef.current.currentTime = 0;
+      notificationSoundRef.current.play().catch(e => {
+        console.log('تم منع تشغيل الصوت (يتطلب تفاعل المستخدم)', e);
+      });
+    }
+  }, []);
+
+  // تتبع عدد الرسائل الجديدة وتشغيل الصوت
+  useEffect(() => {
+    const totalUnread = orders.reduce((acc, o) => acc + (o.unreadCount || 0), 0);
+    if (totalUnread > previousUnreadCountRef.current && previousUnreadCountRef.current !== 0) {
+      playNotificationSound();
+    }
+    previousUnreadCountRef.current = totalUnread;
+  }, [orders, playNotificationSound]);
+
+  // معاينة الصورة قبل الإرسال
   useEffect(() => {
     if (newImage) {
       const reader = new FileReader();
@@ -51,13 +80,18 @@ const VendorProducts = () => {
     }
   }, [newImage]);
 
-  // Scroll to bottom - مضمون للعميل والتاجر
+  // التمرير للأسفل بذكاء
   const scrollToBottom = useCallback(() => {
     if (chatContainerRef.current) {
-      setTimeout(() => {
-        chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
-        setShowNewMessageBanner(false);
-      }, 100);
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const container = chatContainerRef.current;
+          if (container) {
+            container.scrollTop = container.scrollHeight + 200;
+            setShowNewMessageBanner(false);
+          }
+        }, 50);
+      });
     }
   }, []);
 
@@ -68,17 +102,18 @@ const VendorProducts = () => {
   };
 
   const handleChatScroll = () => {
-    if (isAtBottom()) setShowNewMessageBanner(false);
+    if (isAtBottom()) {
+      setShowNewMessageBanner(false);
+    }
   };
 
-  // إعادة تعيين عند إغلاق الشات
   useEffect(() => {
     if (!isChatManuallyOpened) {
       isFirstOpenRef.current = true;
     }
   }, [isChatManuallyOpened]);
 
-  // Fetch products
+  // جلب منتجات التاجر
   const fetchProducts = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -107,7 +142,7 @@ const VendorProducts = () => {
     });
   }, [vendorId, navigate]);
 
-  // Initial load
+  // تحميل البيانات الأولية
   useEffect(() => {
     const token = localStorage.getItem('token');
     const role = localStorage.getItem('role');
@@ -150,7 +185,7 @@ const VendorProducts = () => {
     }
   }, [navigate]);
 
-  // Polling للرسائل غير المقروءة كل 3 ثواني
+  // جلب الطلبات التي بها رسائل غير مقروءة
   const fetchUnreadOrders = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -158,11 +193,7 @@ const VendorProducts = () => {
       headers: { Authorization: `Bearer ${token}` },
     }).then(res => {
       const newOrders = res.data.orders || [];
-      setOrders(prev => {
-        const map = new Map(prev.map(o => [o._id, o]));
-        newOrders.forEach(o => map.set(o._id, { ...map.get(o._id), ...o }));
-        return Array.from(map.values());
-      });
+      setOrders(newOrders);
       const hasUnread = newOrders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
       setShowFloatingChatButton(hasUnread && !isChatManuallyOpened);
     }).catch(err => {
@@ -173,16 +204,24 @@ const VendorProducts = () => {
     });
   }, [navigate, isChatManuallyOpened]);
 
+  // Polling كل 3 ثواني
   useEffect(() => {
-    const role = getUserRole();
-    if (role === 'customer' || role === 'vendor') {
+    const token = localStorage.getItem('token');
+    const role = localStorage.getItem('role');
+    if (!token || !['customer', 'vendor'].includes(role)) return;
+    fetchUnreadOrders();
+    pollingIntervalRef.current = setInterval(() => {
       fetchUnreadOrders();
-      pollingIntervalRef.current = setInterval(fetchUnreadOrders, 3000);
-    }
-    return () => clearInterval(pollingIntervalRef.current);
+    }, 3000);
+    return () => {
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
+      }
+    };
   }, [fetchUnreadOrders]);
 
-  // Socket listeners
+  // استقبال الرسائل في الوقت الفعلي
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
@@ -191,9 +230,12 @@ const VendorProducts = () => {
     const handleMessagesUpdated = ({ orderId, messages }) => {
       const unreadCount = messages.filter(m => !m.isRead && m.from !== userRole).length;
       setOrders(prev => prev.map(o => o._id === orderId ? { ...o, messages, unreadCount } : o));
-
       if (isChatManuallyOpened && selectedOrderForMessages?._id === orderId) {
-        setSelectedOrderForMessages(prev => ({ ...prev, messages: messages || [], unreadCount: 0 }));
+        setSelectedOrderForMessages(prev => ({
+          ...prev,
+          messages: messages || [],
+          unreadCount: 0
+        }));
         if (!isAtBottom()) {
           setShowNewMessageBanner(true);
         } else {
@@ -207,8 +249,8 @@ const VendorProducts = () => {
       if (selectedOrderForMessages?._id === orderId) {
         setSelectedOrderForMessages(prev => ({ ...prev, unreadCount }));
       }
-      const hasUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
-      setShowFloatingChatButton(hasUnread && !isChatManuallyOpened);
+      const hasAnyUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped) || unreadCount > 0;
+      setShowFloatingChatButton(hasAnyUnread && !isChatManuallyOpened);
     };
 
     socket.on('messagesUpdated', handleMessagesUpdated);
@@ -220,7 +262,7 @@ const VendorProducts = () => {
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom, orders]);
 
-  // Join/Leave + Mark as read + Scroll للأسفل (للجميع)
+  // الانضمام للروم + وضع علامة "مقروء"
   useEffect(() => {
     if (!isChatManuallyOpened || !selectedOrderForMessages || selectedOrderForMessages.isGrouped) {
       if (currentOrderIdRef.current && socketRef.current) {
@@ -246,9 +288,8 @@ const VendorProducts = () => {
       });
     }).catch(() => {});
 
-    // تمرير للأسفل أول مرة (للعميل والتاجر)
     if (isFirstOpenRef.current) {
-      setTimeout(scrollToBottom, 300);
+      scrollToBottom();
       isFirstOpenRef.current = false;
     }
 
@@ -258,21 +299,23 @@ const VendorProducts = () => {
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
 
-  // تمرير تلقائي عند رسائل جديدة
+  // تمرير تلقائي عند الرسائل الجديدة
   useLayoutEffect(() => {
-    if (isChatManuallyOpened && isAtBottom()) {
+    if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
       scrollToBottom();
     }
   }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
 
-  // Send message
+  // إرسال رسالة
   const handleSendMessage = async (e) => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
+
     const formData = new FormData();
     if (newMessage.trim()) formData.append('text', newMessage.trim());
     if (newImage) formData.append('image', newImage);
+
     try {
       await axios.post(
         `${process.env.REACT_APP_API_URL}/api/orders/${selectedOrderForMessages._id}/message`,
@@ -325,7 +368,7 @@ const VendorProducts = () => {
 
   const userRole = getUserRole();
 
-  // Filter products
+  // فلترة المنتجات
   useEffect(() => {
     let filtered = products.filter(p => p.vendor._id === vendorId || p.vendor === vendorId);
     if (filterType) filtered = filtered.filter(p => p.type === filterType);
@@ -340,14 +383,13 @@ const VendorProducts = () => {
     setFilteredProducts(filtered.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)));
   }, [filterType, priceRange, products, vendorId]);
 
-  // Save cart
+  // حفظ السلة
   useEffect(() => {
     if (userRole === 'customer') {
       localStorage.setItem('cart', JSON.stringify(cart));
     }
   }, [cart, userRole]);
 
-  // Add to cart
   const addToCart = (product) => {
     const currentIdx = currentMediaIndex[product._id] || 0;
     const videosCount = product.videos?.length || 0;
@@ -378,7 +420,6 @@ const VendorProducts = () => {
     setCart(prev => prev.filter(i => !(i.product._id === id && i.selectedImage === img)));
   };
 
-  // Submit order
   const handleOrderSubmit = () => {
     if (isSubmitting || !orderForm.address) return;
     const token = localStorage.getItem('token');
@@ -410,9 +451,9 @@ const VendorProducts = () => {
       .finally(() => setIsSubmitting(false));
   };
 
-  // Media functions
   const openMedia = (file, type) => setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${file}`, type });
   const closeMedia = () => setSelectedMedia(null);
+
   const handlePrevMedia = (id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
     if (total <= 1) return;
@@ -422,6 +463,7 @@ const VendorProducts = () => {
       return { ...prev, [id]: next };
     });
   };
+
   const handleNextMedia = (id, p) => {
     const total = (p.videos?.length || 0) + (p.images?.length || 0);
     if (total <= 1) return;
@@ -431,6 +473,7 @@ const VendorProducts = () => {
       return { ...prev, [id]: next };
     });
   };
+
   const selectMediaIndex = (id, idx, videosLength) => {
     setCurrentMediaIndex(prev => ({ ...prev, [id]: idx }));
     setCurrentMediaType(prev => ({
@@ -438,6 +481,7 @@ const VendorProducts = () => {
       [id]: idx < videosLength ? 'video' : 'image'
     }));
   };
+
   const getCurrentMediaInfo = (product) => {
     const idx = currentMediaIndex[product._id] || 0;
     const videosLength = product.videos?.length || 0;
@@ -455,6 +499,7 @@ const VendorProducts = () => {
       }
     }
   };
+
   const getAllMedia = (product) => {
     return [
       ...(product.videos || []).map(v => ({ type: 'video', file: v })),
@@ -471,12 +516,14 @@ const VendorProducts = () => {
         <div className="absolute top-0 left-0 w-96 h-96 bg-red-900 rounded-full" />
         <div className="absolute bottom-0 right-0 w-80 h-80 bg-red-800 rounded-full" />
       </div>
+
       <div className="relative z-10 max-w-7xl mx-auto p-4 pb-32">
         <div className="text-center mb-8">
           <h1 className="text-5xl font-bold text-red-500 bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
             منتجات {vendorName}
           </h1>
         </div>
+
         <div className="flex flex-col sm:flex-row justify-between items-center mb-8 gap-4">
           <select value={filterType} onChange={e => setFilterType(e.target.value)}
             className="p-3 rounded-xl bg-slate-800 border border-slate-600 text-white focus:outline-none focus:border-red-500">
@@ -493,6 +540,7 @@ const VendorProducts = () => {
               className="p-3 w-24 rounded-xl bg-slate-800 border border-slate-600 text-white placeholder:text-slate-400 focus:outline-none focus:border-red-500" />
           </div>
         </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
           {filteredProducts.length === 0 ? (
             <p className="col-span-full text-center text-slate-400 text-xl">لا توجد منتجات لهذا التاجر...</p>
@@ -502,6 +550,7 @@ const VendorProducts = () => {
               const allMedia = getAllMedia(product);
               const currentIdx = currentMediaIndex[product._id] || 0;
               const videosLength = product.videos?.length || 0;
+
               return (
                 <div key={product._id} className="bg-slate-900 rounded-2xl border border-slate-700 overflow-hidden flex flex-col h-full">
                   <div className="relative aspect-square bg-slate-800 cursor-pointer overflow-hidden group" onClick={() => openMedia(currentMedia.file, currentMedia.type)}>
@@ -528,6 +577,7 @@ const VendorProducts = () => {
                       </div>
                     )}
                   </div>
+
                   {allMedia.length > 1 && (
                     <div className="p-3 bg-slate-800 border-t border-slate-700">
                       <div className="flex justify-center gap-2 flex-wrap">
@@ -549,6 +599,7 @@ const VendorProducts = () => {
                       </div>
                     </div>
                   )}
+
                   <div className="p-5 text-right space-y-3 flex-1 flex flex-col justify-between">
                     <div>
                       <h2 className="text-xl font-bold text-red-500 line-clamp-2">{product.name}</h2>
@@ -647,7 +698,7 @@ const VendorProducts = () => {
         </div>
       )}
 
-      {/* Chat Modal - نفس Orders.js تمامًا */}
+      {/* Chat Modal */}
       {isChatManuallyOpened && selectedOrderForMessages && !selectedOrderForMessages.isGrouped && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
@@ -685,7 +736,6 @@ const VendorProducts = () => {
                               alt="صورة الرسالة"
                               className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition"
                               onClick={(e) => { e.stopPropagation(); openMedia(msg.image, 'image'); }}
-                              onError={(e) => { e.target.onerror = null; e.target.src = `${process.env.REACT_APP_API_URL}/Uploads/placeholder-image.jpg`; }}
                             />
                           )}
                           <div className="flex items-center justify-between mt-3 text-xs opacity-70">
@@ -701,15 +751,10 @@ const VendorProducts = () => {
                 <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
               )}
             </div>
+
             {(userRole === 'vendor' || userRole === 'customer') && (
               <form onSubmit={handleSendMessage} className="space-y-4">
-                <textarea
-                  placeholder="اكتب رسالتك هنا..."
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none"
-                  rows="4"
-                />
+                <textarea placeholder="اكتب رسالتك هنا..." value={newMessage} onChange={(e) => setNewMessage(e.target.value)} className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none" rows="4" />
                 <div className="flex items-center gap-4">
                   <input type="file" accept="image/*" onChange={(e) => setNewImage(e.target.files[0] || null)} className="text-sm text-gray-300 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:bg-red-600 file:text-white hover:file:bg-red-700" />
                   {newImagePreview && (
@@ -731,7 +776,7 @@ const VendorProducts = () => {
         </div>
       )}
 
-      {/* Floating Chat Button */}
+      {/* Floating Chat Button مع الصوت والإشعار */}
       {(userRole === 'customer' || userRole === 'vendor') && totalUnread > 0 && showFloatingChatButton && (
         <button
           onClick={() => {

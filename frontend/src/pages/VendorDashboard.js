@@ -56,7 +56,7 @@ const VendorDashboard = () => {
     fetchProducts();
   }, []);
 
-  // إضافة منتج جديد - الحل النهائي لرفع الفيديوهات الكبيرة
+  // إضافة منتج جديد
   const handleAddProduct = async () => {
     if (!form.name || !form.type || !form.price || !form.quantityPerCarton || !form.manufacturer) {
       showToast('يرجى ملء جميع الحقول المطلوبة', 'error');
@@ -66,7 +66,6 @@ const VendorDashboard = () => {
       showToast('يجب رفع صورة واحدة على الأقل', 'error');
       return;
     }
-
     const hasImage = selectedFiles.some(f => f.type.startsWith('image/'));
     const hasVideo = selectedFiles.some(f => f.type.startsWith('video/'));
     if (hasVideo && !hasImage) {
@@ -83,12 +82,10 @@ const VendorDashboard = () => {
     setUploadProgress(0);
     setUploadStatus('جاري رفع الملفات...');
 
-    // حساب الحجم الكلي لعمل Progress تقريبي (لأن Nginx يرسل chunked)
     const totalSize = selectedFiles.reduce((acc, f) => acc + f.size, 0);
     let simulatedUploaded = 0;
-
     const progressInterval = setInterval(() => {
-      simulatedUploaded += totalSize * 0.018; // ~1.8% كل ثانية
+      simulatedUploaded += totalSize * 0.018;
       const percent = Math.min(94, Math.round((simulatedUploaded * 100) / totalSize));
       setUploadProgress(percent);
       if (percent < 70) {
@@ -106,7 +103,6 @@ const VendorDashboard = () => {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`
-          // لا نضيف Content-Type أبدًا مع FormData
         },
         body: formData,
         signal: controller.signal
@@ -121,10 +117,8 @@ const VendorDashboard = () => {
       }
 
       await response.json();
-
       setUploadProgress(100);
       setUploadStatus('تم الرفع بنجاح!');
-
       showToast('تم إضافة المنتج بنجاح!', 'success');
 
       setTimeout(() => {
@@ -133,7 +127,6 @@ const VendorDashboard = () => {
         setUploadProgress(0);
         setUploadStatus('');
       }, 2000);
-
     } catch (err) {
       clearInterval(progressInterval);
       console.error('Upload error:', err);
@@ -149,7 +142,7 @@ const VendorDashboard = () => {
     setForm({ name: '', type: '', price: '', quantityPerCarton: '', manufacturer: '', description: '' });
     setSelectedFiles([]);
     setPreviewFiles([]);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (fileInputRef, fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFileChange = (e) => {
@@ -169,7 +162,6 @@ const VendorDashboard = () => {
     }
 
     setSelectedFiles(prev => [...prev, ...validFiles]);
-
     const previews = validFiles.map(file => ({
       url: URL.createObjectURL(file),
       name: file.name,
@@ -209,19 +201,33 @@ const VendorDashboard = () => {
     const token = localStorage.getItem('token');
     setLoading(true);
     try {
-      await fetch(`${process.env.REACT_APP_API_URL}/api/products/${editingProduct._id}/update`, {
+      const response = await fetch(`${process.env.REACT_APP_API_URL}/api/products/${editingProduct._id}/text-update`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify(editingProduct)
+        body: JSON.stringify({
+          name: editingProduct.name,
+          type: editingProduct.type,
+          price: editingProduct.price,
+          quantityPerCarton: editingProduct.quantityPerCarton,
+          manufacturer: editingProduct.manufacturer,
+          description: editingProduct.description || ''
+        })
       });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message || 'فشل التحديث');
+      }
+
+      await response.json();
       showToast('تم تحديث المنتج بنجاح', 'success');
       setEditingProduct(null);
       fetchProducts();
     } catch (err) {
-      showToast('فشل التحديث', 'error');
+      showToast(err.message || 'فشل التحديث', 'error');
     } finally {
       setLoading(false);
     }
@@ -308,9 +314,9 @@ const VendorDashboard = () => {
               {previewFiles.map((file, index) => (
                 <div key={index} className="relative group">
                   {file.type === 'image' ? (
-                    <img src={file.url} alt="" className="w-total h-32 object-cover rounded-lg border border-red-500" />
+                    <img src={file.url} alt="" className="w-full h-32 object-cover rounded-lg border border-red-500" />
                   ) : (
-                    <video src={file.url} className="w-total h-32 object-cover rounded-lg border border-red-500" />
+                    <video src={file.url} className="w-full h-32 object-cover rounded-lg border border-red-500" />
                   )}
                   <button
                     onClick={() => removeFile(index)}
@@ -339,7 +345,6 @@ const VendorDashboard = () => {
             </button>
           </div>
 
-          {/* Progress Bar */}
           {uploadProgress > 0 && (
             <div className="mt-6 bg-[#242526] rounded-2xl p-6 shadow-2xl border border-red-500/50">
               <div className="flex justify-between items-center mb-3">
@@ -351,9 +356,7 @@ const VendorDashboard = () => {
                   className="h-full bg-gradient-to-r from-red-600 to-red-400 transition-all duration-500 ease-out flex items-center justify-end pr-4"
                   style={{ width: `${uploadProgress}%` }}
                 >
-                  {uploadProgress === 100 && (
-                    <span className="text-white text-sm font-bold">تم!</span>
-                  )}
+                  {uploadProgress === 100 && <span className="text-white text-sm font-bold">تم!</span>}
                 </div>
               </div>
             </div>
