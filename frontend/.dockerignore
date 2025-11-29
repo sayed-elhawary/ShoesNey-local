@@ -1,10 +1,11 @@
-node_modules
-build
-android
-ios
-.git
-.gitignore
-npm-debug.log
-Dockerfile
-docker-compose.yml
+node_modules/
+*.zip
+*.apk
+*.aab
+frontend/android/commandlinetools-linux-*/
+frontend/android/commandlinetools-*
+frontend/android/.gradle/
+frontend/android/app/build/
+frontend/android/build/
+backend/node_modules/
 

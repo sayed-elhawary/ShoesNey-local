@@ -1,0 +1,27 @@
+# General
+node_modules/
+*.log
+
+# Frontend build
+frontend/build/
+frontend/node_modules/
+frontend/android/app/build/
+frontend/android/build/
+frontend/android/.gradle/
+frontend/android/commandlinetools-linux-*/
+frontend/android/commandlinetools-*
+
+# Backend build
+backend/node_modules/
+
+# Capacitor artifacts
+frontend/android/.cxx/
+frontend/android/.idea/
+frontend/android/.settings/
+
+# Keys & Bundles
+*.apk
+*.aab
+*.zip
+my-release-key.jks
+
