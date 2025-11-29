@@ -5,6 +5,7 @@ import axios from 'axios';
 import { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
 import { saveAs } from 'file-saver';
 import { io } from 'socket.io-client';
+import Picker from 'emoji-picker-react';
 
 const Orders = () => {
   const [orders, setOrders] = useState([]);
@@ -24,6 +25,7 @@ const Orders = () => {
   const [newMessage, setNewMessage] = useState('');
   const [newImage, setNewImage] = useState(null);
   const [newImagePreview, setNewImagePreview] = useState(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -45,17 +47,13 @@ const Orders = () => {
     notificationSoundRef.current.preload = 'auto';
   }, []);
 
-  // تشغيل الصوت عند وصول رسالة جديدة
   const playNotificationSound = useCallback(() => {
     if (notificationSoundRef.current) {
       notificationSoundRef.current.currentTime = 0;
-      notificationSoundRef.current.play().catch(e => {
-        console.log('تم منع تشغيل الصوت (يتطلب تفاعل المستخدم)', e);
-      });
+      notificationSoundRef.current.play().catch(() => {});
     }
   }, []);
 
-  // تتبع عدد الرسائل الجديدة وتشغيل الصوت
   useEffect(() => {
     const totalUnread = orders.reduce((acc, o) => acc + (o.unreadCount || 0), 0);
     if (totalUnread > previousUnreadCountRef.current && previousUnreadCountRef.current !== 0) {
@@ -64,7 +62,6 @@ const Orders = () => {
     previousUnreadCountRef.current = totalUnread;
   }, [orders, playNotificationSound]);
 
-  // Image preview
   useEffect(() => {
     if (newImage) {
       const reader = new FileReader();
@@ -74,31 +71,59 @@ const Orders = () => {
       setNewImagePreview(null);
     }
   }, [newImage]);
-  // التمرير للأسفل (محسّن ليعمل للعميل والتاجر والأدمن)
+
   const scrollToBottom = useCallback(() => {
     if (chatContainerRef.current) {
-      setTimeout(() => {
-        chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
-        setShowNewMessageBanner(false);
-      }, 100);
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const container = chatContainerRef.current;
+          if (container) {
+            container.scrollTop = container.scrollHeight + 200;
+            setShowNewMessageBanner(false);
+          }
+        }, 50);
+      });
     }
   }, []);
-  // كشف إذا كان المستخدم في الأسفل
+
   const isAtBottom = () => {
     if (!chatContainerRef.current) return true;
     const c = chatContainerRef.current;
     return c.scrollHeight - c.scrollTop - c.clientHeight < 150;
   };
+
   const handleChatScroll = () => {
     if (isAtBottom()) setShowNewMessageBanner(false);
   };
-  // إعادة تعيين عند إغلاق الشات
+
   useEffect(() => {
-    if (!isChatManuallyOpened) {
-      isFirstOpenRef.current = true;
-    }
+    if (!isChatManuallyOpened) isFirstOpenRef.current = true;
   }, [isChatManuallyOpened]);
-  // Socket.IO Connection + دعم كامل للأدمن
+
+  // الحل النهائي والأبدي لمشكلة الإيموجي - يشتغل مع كل إصدارات emoji-picker-react
+  const onEmojiClick = (emojiData) => {
+    let emoji = '';
+
+    // في الإصدارات الجديدة (v4+) مع native={true} → بيبعت string
+    if (typeof emojiData === 'string') {
+      emoji = emojiData;
+    }
+    // في الإصدارات القديمة أو بدون native → object
+    else if (emojiData && emojiData.emoji) {
+      emoji = emojiData.emoji;
+    }
+    // fallback قديم
+    else if (emojiData && emojiData.native) {
+      emoji = emojiData.native;
+    }
+
+    if (emoji) {
+      setNewMessage(prev => prev + emoji);
+      setShowEmojiPicker(false); // إغلاق البيكر بعد الاختيار
+    }
+  };
+
+  // Socket.IO Connection
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -110,22 +135,15 @@ const Orders = () => {
       socket.connect();
       socket.emit('authenticate', { userId: payload.id, role: userRole });
       socket.on('connect', () => {
-        console.log('Socket connected - Role:', userRole);
-        // الأدمن ينضم تلقائيًا لكل الطلبات الموجودة
         if (userRole === 'admin') {
           axios.get(`${process.env.REACT_APP_API_URL}/api/orders?limit=5000`, {
             headers: { Authorization: `Bearer ${token}` }
           }).then(res => {
             const allOrders = res.data.orders || [];
-            allOrders.forEach(order => {
-              socket.emit('joinOrder', order._id);
-            });
-            console.log(`Admin joined ${allOrders.length} order rooms`);
+            allOrders.forEach(order => socket.emit('joinOrder', order._id));
           }).catch(() => {});
         }
-        if (currentOrderIdRef.current) {
-          socket.emit('joinOrder', currentOrderIdRef.current);
-        }
+        if (currentOrderIdRef.current) socket.emit('joinOrder', currentOrderIdRef.current);
       });
       return () => socket.disconnect();
     } catch (e) {
@@ -133,7 +151,7 @@ const Orders = () => {
       navigate('/login');
     }
   }, [navigate]);
-  // Polling لتحديث عدد الرسائل غير المقروءة (للجميع بما فيهم الأدمن)
+
   const fetchUnreadOrders = useCallback(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -155,6 +173,7 @@ const Orders = () => {
       }
     });
   }, [navigate, isChatManuallyOpened]);
+
   useEffect(() => {
     const role = getUserRole();
     if (['customer', 'vendor', 'admin'].includes(role)) {
@@ -163,7 +182,7 @@ const Orders = () => {
     }
     return () => clearInterval(pollingIntervalRef.current);
   }, [fetchUnreadOrders]);
-  // Socket listeners - تحديث الرسائل في الوقت الفعلي
+
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
@@ -181,17 +200,14 @@ const Orders = () => {
           messages: messages || [],
           unreadCount: 0
         }));
-        if (!isAtBottom()) {
-          setShowNewMessageBanner(true);
-        } else {
-          scrollToBottom();
-        }
+        if (!isAtBottom()) setShowNewMessageBanner(true);
+        else scrollToBottom();
       }
     };
     socket.on('messagesUpdated', handleMessagesUpdated);
     return () => socket.off('messagesUpdated', handleMessagesUpdated);
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
-  // الانضمام للغرفة + تحديد كمقروء + تمرير للأسفل
+
   useEffect(() => {
     if (!isChatManuallyOpened || !selectedOrderForMessages || selectedOrderForMessages.isGrouped) {
       if (currentOrderIdRef.current && socketRef.current) {
@@ -216,28 +232,25 @@ const Orders = () => {
       }));
     }).catch(() => {});
     if (isFirstOpenRef.current) {
-      setTimeout(scrollToBottom, 300);
+      scrollToBottom();
       isFirstOpenRef.current = false;
     }
     return () => {
-      socketRef.current.emit('leaveOrder', orderId);
+      if (socketRef.current) socketRef.current.emit('leaveOrder', orderId);
       currentOrderIdRef.current = null;
     };
   }, [isChatManuallyOpened, selectedOrderForMessages, scrollToBottom]);
-  // التمرير التلقائي فقط إذا كان المستخدم في الأسفل
+
   useLayoutEffect(() => {
-    if (isChatManuallyOpened && isAtBottom()) {
+    if (isChatManuallyOpened && selectedOrderForMessages && isAtBottom()) {
       scrollToBottom();
     }
   }, [selectedOrderForMessages?.messages?.length, isChatManuallyOpened, scrollToBottom]);
+
   const fetchOrders = useCallback(() => {
     setLoading(true);
     const token = localStorage.getItem('token');
-    if (!token) {
-      setError('يرجى تسجيل الدخول');
-      navigate('/login');
-      return;
-    }
+    if (!token) { setError('يرجى تسجيل الدخول'); navigate('/login'); return; }
     let url = `${process.env.REACT_APP_API_URL}/api/orders`;
     const params = new URLSearchParams();
     if (vendorSearch) params.append('vendorName', vendorSearch);
@@ -266,37 +279,33 @@ const Orders = () => {
       })
       .catch(err => {
         setError(err.response?.data?.message || 'خطأ في جلب الطلبات');
-        if (err.response?.status === 401) {
-          localStorage.clear();
-          navigate('/login');
-        }
+        if (err.response?.status === 401) { localStorage.clear(); navigate('/login'); }
       })
       .finally(() => setLoading(false));
   }, [vendorSearch, phoneSearch, orderNumberSearch, startDate, endDate, statusFilters, page, navigate]);
+
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
+
   const handleDeleteOrder = (id) => {
     if (!window.confirm('هل تريد حذف هذا الطلب؟')) return;
     const token = localStorage.getItem('token');
     axios.delete(`${process.env.REACT_APP_API_URL}/api/orders/${id}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(() => {
-        setOrders(prev => prev.filter(o => o._id !== id));
-        alert('تم حذف الطلب بنجاح');
-      })
+      .then(() => { setOrders(prev => prev.filter(o => o._id !== id)); alert('تم حذف الطلب بنجاح'); })
       .catch(err => setError(err.response?.data?.message || 'فشل الحذف'));
   };
+
   const handleUpdateStatus = (id, status) => {
     const token = localStorage.getItem('token');
     axios.put(`${process.env.REACT_APP_API_URL}/api/orders/${id}/status`, { status }, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => {
-        setOrders(prev => prev.map(o => o._id === id ? res.data.order : o));
-        alert('تم تحديث الحالة');
-      })
+      .then(res => { setOrders(prev => prev.map(o => o._id === id ? res.data.order : o)); alert('تم تحديث الحالة'); })
       .catch(err => setError(err.response?.data?.message || 'فشل التحديث'));
   };
+
   const handleEditOrder = (order) => {
     setEditOrder(order);
     setEditForm({ quantity: order.quantity || 1, address: order.address || '' });
   };
+
   const handleEditSubmit = () => {
     const token = localStorage.getItem('token');
     axios.put(`${process.env.REACT_APP_API_URL}/api/orders/${editOrder._id}`, editForm, { headers: { Authorization: `Bearer ${token}` } })
@@ -307,10 +316,13 @@ const Orders = () => {
       })
       .catch(err => setError(err.response?.data?.message || 'فشل التعديل'));
   };
+
   const openMedia = (media) => {
     if (media) setSelectedMedia({ url: `${process.env.REACT_APP_API_URL}/Uploads/${media}`, type: 'image' });
   };
+
   const closeMedia = () => setSelectedMedia(null);
+
   const groupOrders = useCallback((ordersList, role) => {
     if (role === 'customer') return ordersList;
     const grouped = {};
@@ -331,6 +343,7 @@ const Orders = () => {
       totalOrders: group.orderIds.length,
     }));
   }, []);
+
   const exportToWord = async () => {
     try {
       const token = localStorage.getItem('token');
@@ -394,8 +407,10 @@ const Orders = () => {
       setError('خطأ في تصدير الـ Word: ' + error.message);
     }
   };
+
   const handleSendMessage = async (e) => {
     e.preventDefault();
+    if (userRole === 'admin') return;
     const token = localStorage.getItem('token');
     if (!token || (!newMessage.trim() && !newImage)) return;
     const formData = new FormData();
@@ -415,17 +430,17 @@ const Orders = () => {
       setError(err.response?.data?.message || 'فشل إرسال الرسالة');
     }
   };
+
   const openMessages = (order) => {
-    if (order.isGrouped) {
-      alert('الشات للطلبات الفردية فقط');
-      return;
-    }
+    if (order.isGrouped) { alert('الشات للطلبات الفردية فقط'); return; }
     setSelectedOrderForMessages(order);
     setShowFloatingChatButton(false);
     setIsChatManuallyOpened(true);
     setShowNewMessageBanner(false);
+    setShowEmojiPicker(false);
     isFirstOpenRef.current = true;
   };
+
   const closeMessages = () => {
     setSelectedOrderForMessages(null);
     setNewMessage('');
@@ -433,25 +448,24 @@ const Orders = () => {
     setNewImagePreview(null);
     setIsChatManuallyOpened(false);
     setShowNewMessageBanner(false);
+    setShowEmojiPicker(false);
     const hasUnread = orders.some(o => (o.unreadCount || 0) > 0 && !o.isGrouped);
     setShowFloatingChatButton(hasUnread);
   };
+
   const getUserRole = () => {
     const token = localStorage.getItem('token');
     if (!token) return 'user';
     try {
-      const payload = JSON.parse(atob(token.split('.')[1]));
-      return payload.role || 'user';
-    } catch (e) {
-      localStorage.clear();
-      navigate('/login');
-      return 'user';
-    }
+      return JSON.parse(atob(token.split('.')[1])).role || 'user';
+    } catch { localStorage.clear(); navigate('/login'); return 'user'; }
   };
+
   const userRole = getUserRole();
   const rawDisplayOrders = showUnreadOnly ? orders.filter(o => (o.unreadCount || 0) > 0) : orders;
   const displayOrders = groupOrders(rawDisplayOrders, userRole);
   const totalUnread = orders.reduce((acc, o) => acc + (o.unreadCount || 0), 0);
+
   return (
     <div className="min-h-screen flex flex-col items-center bg-[#18191a] p-4 sm:p-6 text-white overflow-x-hidden">
       <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold mb-8 text-center bg-clip-text text-transparent bg-gradient-to-r from-red-400 to-red-600 drop-shadow-lg">
@@ -469,7 +483,7 @@ const Orders = () => {
             <input type="text" placeholder="ابحث باسم التاجر" value={vendorSearch} onChange={(e) => setVendorSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
             <input type="text" placeholder="ابحث برقم الهاتف" value={phoneSearch} onChange={(e) => setPhoneSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
             <input type="text" placeholder="ابحث برقم الطلب" value={orderNumberSearch} onChange={(e) => setOrderNumberSearch(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
-            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-notice focus:ring-2 focus:ring-red-500 transition" />
+            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
             <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 transition" />
           </div>
           <div className="flex flex-wrap items-center gap-4 mb-6">
@@ -602,18 +616,128 @@ const Orders = () => {
           <button onClick={() => setPage(prev => prev + 1)} disabled={page * limit >= total} className="px-8 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed text-lg">التالي</button>
         </div>
       )}
+      {isChatManuallyOpened && selectedOrderForMessages && !selectedOrderForMessages.isGrouped && (
+        <div className="fixed inset-0 z-[9999] flex flex-col bg-[#e5ddd5]">
+          <div className="bg-[#075e54] px-4 py-3 flex items-center gap-3 shadow-lg">
+            <button onClick={closeMessages} className="text-white p-2">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+            <div className="w-10 h-10 bg-gray-500 rounded-full"></div>
+            <div className="flex-1 text-right">
+              <h3 className="font-semibold text-white text-base truncate">طلب #{selectedOrderForMessages.orderNumber}</h3>
+              <p className="text-xs text-gray-200 truncate">التاجر: {selectedOrderForMessages.vendorName || 'غير معروف'}</p>
+            </div>
+            {userRole === 'admin' && <div className="bg-red-600 text-white px-3 py-1 rounded-full text-xs font-bold">وضع المراقبة</div>}
+          </div>
+          <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto bg-[#e5ddd5] px-2 py-6">
+            <div className="max-w-4xl mx-auto space-y-3">
+              {selectedOrderForMessages.messages?.map((msg, index) => {
+                const isMyMessage = msg.from === userRole;
+                const isFromCustomer = msg.from === 'customer';
+                const isFromVendor = msg.from === 'vendor';
+                return (
+                  <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`relative max-w-[85%] px-3 py-2 rounded-lg text-sm ${isMyMessage ? 'bg-[#dcf8c6] text-black' : 'bg-white text-black'}`}>
+                      {userRole === 'admin' && (
+                        <div className={`text-xs font-bold mb-1 ${isFromCustomer ? 'text-blue-600' : 'text-green-600'}`}>
+                          {isFromCustomer ? '← العميل' : '→ التاجر'}
+                        </div>
+                      )}
+                      {msg.text && <p className="whitespace-pre-wrap break-words">{msg.text}</p>}
+                      {msg.image && (
+                        <img src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`} alt="صورة" className="mt-2 max-w-full rounded cursor-pointer" onClick={() => openMedia(msg.image)} />
+                      )}
+                      <div className={`flex items-center gap-1 mt-1 text-xs ${isMyMessage ? 'text-[#667781]' : 'text-gray-600'}`}>
+                        <span>{new Date(msg.timestamp).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}</span>
+                        {isMyMessage && <span className={msg.isRead ? 'text-blue-600' : 'text-gray-600'}>{msg.isRead ? '✓✓' : '✓'}</span>}
+                      </div>
+                      <div className={`absolute bottom-0 ${isMyMessage ? 'right-0' : 'left-0'} w-3 h-3`} style={{
+                        background: isMyMessage ? '#dcf8c6' : 'white',
+                        clipPath: isMyMessage ? 'polygon(100% 0, 0 0, 100% 100%)' : 'polygon(0 0, 100% 0, 0 100%)',
+                        transform: isMyMessage ? 'translateX(1px)' : 'translateX(-1px)',
+                      }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {showNewMessageBanner && (
+              <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-10">
+                <button onClick={scrollToBottom} className="bg-white text-gray-800 px-4 py-2 rounded-full shadow-lg flex items-center gap-2 text-sm">
+                  رسالة جديدة <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 14l-7 7m0 0l-7-7m7 7V3" /></svg>
+                </button>
+              </div>
+            )}
+          </div>
+          {userRole !== 'admin' && (
+            <div className="bg-[#f0f2f5] p-3 safe-area-bottom">
+              {newImagePreview && (
+                <div className="mx-2 mb-2 bg-white rounded-lg p-2 flex items-center gap-3 shadow">
+                  <img src={newImagePreview} alt="معاينة" className="w-20 h-20 object-cover rounded" />
+                  <button onClick={() => { setNewImage(null); setNewImagePreview(null); }} className="text-red-600 text-3xl">×</button>
+                </div>
+              )}
+              {showEmojiPicker && (
+                <div className="absolute bottom-20 left-2 right-2 z-50 bg-white rounded-lg shadow-2xl overflow-hidden">
+                  <Picker 
+                    onEmojiClick={onEmojiClick} 
+                    pickerStyle={{ width: '100%', height: '400px' }} 
+                  />
+                </div>
+              )}
+              <form onSubmit={handleSendMessage} className="flex items-center bg-white rounded-full shadow-lg overflow-hidden">
+                <button type="button" onClick={() => setShowEmojiPicker(p => !p)} className="p-4 text-gray-600 hover:bg-gray-100">
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </button>
+                <input
+                  type="text"
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder="اكتب رسالة..."
+                  className="flex-1 px-2 py-4 text-black outline-none text-base min-w-0"
+                  dir="rtl"
+                />
+                <label className="p-4 text-gray-600 hover:bg-gray-100 cursor-pointer">
+                  <input type="file" accept="image/*" onChange={(e) => setNewImage(e.target.files[0] || null)} className="hidden" />
+                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                  </svg>
+                </label>
+                <button
+                  type="submit"
+                  disabled={!newMessage.trim() && !newImage}
+                  className="bg-[#075e54] text-white w-14 h-14 flex items-center justify-center rounded-full mx-2 disabled:opacity-50 transition-all"
+                >
+                  <svg className="w-7 h-7 -rotate-45" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+                  </svg>
+                </button>
+              </form>
+            </div>
+          )}
+          {userRole === 'admin' && (
+            <div className="bg-[#075e54] text-white text-center py-4 font-bold text-lg">
+              أنت في وضع المراقبة فقط - لا يمكنك إرسال رسائل
+            </div>
+          )}
+        </div>
+      )}
       {(userRole === 'customer' || userRole === 'vendor' || userRole === 'admin') && totalUnread > 0 && showFloatingChatButton && (
         <button
           onClick={() => {
             const orderWithUnread = orders.find(o => o.unreadCount > 0 && !o.isGrouped);
-            if (orderWithUnread) openMessages(orderWithUnread);
+            openMessages(orderWithUnread || orders[0]);
           }}
-          className="fixed bottom-6 right-6 z-50 w-16 h-16 bg-gradient-to-r from-red-600 to-red-700 rounded-full shadow-2xl flex items-center justify-center animate-pulse"
+          className="fixed bottom-6 right-6 z-50 w-14 h-14 bg-[#25d366] rounded-full shadow-2xl flex items-center justify-center animate-bounce"
         >
-          <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          <svg className="w-9 h-9 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
           </svg>
-          <span className="absolute -top-2 -right-2 bg-red-500 text-white text-xs font-bold rounded-full w-7 h-7 flex items-center justify-center">
+          <span className="absolute -top-2 -right-2 bg-red-600 text-white text-xs font-bold rounded-full w-7 h-7 flex items-center justify-center">
             {totalUnread > 99 ? '99+' : totalUnread}
           </span>
         </button>
@@ -633,97 +757,8 @@ const Orders = () => {
           </div>
         </div>
       )}
-      {selectedOrderForMessages && isChatManuallyOpened && !selectedOrderForMessages.isGrouped && (
-        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
-          <div className="bg-[#242526] p-6 sm:p-8 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-2xl max-h-[90vh] flex flex-col">
-            {showNewMessageBanner && (
-              <div className="absolute top-20 left-1/2 transform -translate-x-1/2 z-50">
-                <button onClick={scrollToBottom} className="flex items-center gap-3 bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pulse transition">
-                  رسالة جديدة
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-                  </svg>
-                </button>
-              </div>
-            )}
-            <h2 className="text-3xl font-bold mb-6 text-right bg-clip-text text-transparent bg-gradient-to-r from-red-500 to-red-700">
-              طلب #{selectedOrderForMessages.orderNumber}
-            </h2>
-            <div ref={chatContainerRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto mb-6 bg-[#3a3b3c] p-4 rounded-2xl shadow-inner">
-              {selectedOrderForMessages.messages?.length > 0 ? (
-                <div className="space-y-4">
-                  {selectedOrderForMessages.messages.map((msg, index) => {
-                    const isMyMessage = msg.from === userRole || (userRole === 'admin' && msg.from === 'admin');
-                    const senderName = msg.from === 'vendor'
-                      ? (selectedOrderForMessages.vendorName || 'التاجر')
-                      : msg.from === 'admin' ? 'الأدمن'
-                      : (selectedOrderForMessages.user?.name || 'العميل');
-                    return (
-                      <div key={msg._id || index} className={`flex ${isMyMessage ? 'justify-end' : 'justify-start'}`}>
-                        <div className={`max-w-xs sm:max-w-sm p-4 rounded-2xl shadow-md ${
-                          isMyMessage
-                            ? userRole === 'admin'
-                              ? 'bg-gradient-to-r from-purple-600 to-purple-800 text-white'
-                              : 'bg-gradient-to-r from-red-600 to-red-800 text-white'
-                            : 'bg-gray-700 text-white'
-                        }`}>
-                          <p className="font-bold text-sm opacity-90">
-                            {msg.from === 'vendor' ? 'التاجر' : msg.from === 'admin' ? 'الأدمن' : 'العميل'}: {senderName}
-                          </p>
-                          {msg.text && <p className="mt-2 text-lg">{msg.text}</p>}
-                          {msg.image && (
-                            <img
-                              src={`${process.env.REACT_APP_API_URL}/Uploads/${msg.image}`}
-                              alt="صورة"
-                              className="mt-3 w-full max-w-48 object-cover rounded-xl cursor-pointer shadow-lg hover:shadow-xl transition"
-                              onClick={() => openMedia(msg.image)}
-                            />
-                          )}
-                          <div className="flex items-center justify-between mt-3 text-xs opacity-70">
-                            <p>{new Date(msg.timestamp).toLocaleString('ar-EG')}</p>
-                            {isMyMessage && <span>{msg.isRead ? '✓✓' : '✓'}</span>}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-center text-gray-400 text-lg">لا توجد رسائل بعد.</p>
-              )}
-            </div>
-            {(userRole === 'vendor' || userRole === 'customer' || userRole === 'admin') && (
-              <form onSubmit={handleSendMessage} className="space-y-4">
-                <textarea
-                  placeholder="اكتب رسالتك هنا..."
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  className="w-full p-4 rounded-xl bg-[#3a3b3c] text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-red-500 text-right resize-none"
-                  rows="4"
-                />
-                <div className="flex items-center gap-4">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setNewImage(e.target.files[0] || null)}
-                    className="text-sm text-gray-300 file:mr-4 file:py-3 file:px-6 file:rounded-xl file:border-0 file:bg-red-600 file:text-white hover:file:bg-red-700"
-                  />
-                  {newImagePreview && (
-                    <div className="relative">
-                      <img src={newImagePreview} alt="معاينة" className="w-24 h-24 object-cover rounded-xl shadow-lg" />
-                      <button type="button" onClick={() => { setNewImage(null); setNewImagePreview(null); }} className="absolute top-0 right-0 bg-red-800 text-white rounded-full w-8 h-8 flex items-center justify-center text-xl">×</button>
-                    </div>
-                  )}
-                </div>
-                <button type="submit" className="w-full py-4 rounded-xl text-white font-bold bg-gradient-to-r from-red-600 to-red-800 shadow-xl text-lg">إرسال الرسالة</button>
-              </form>
-            )}
-            <button onClick={closeMessages} className="w-full mt-4 py-4 rounded-xl text-white font-bold bg-gradient-to-r from-gray-700 to-gray-900 shadow-xl text-lg">إغلاق</button>
-          </div>
-        </div>
-      )}
       {selectedMedia && (
-        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={closeMedia}>
+        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-[99999] p-4" onClick={closeMedia}>
           <div className="relative max-w-4xl max-h-full" onClick={(e) => e.stopPropagation()}>
             <img src={selectedMedia.url} className="max-w-full max-h-full rounded-2xl shadow-2xl" alt="صورة مكبرة" />
             <button onClick={closeMedia} className="absolute top-4 right-4 text-white text-5xl bg-black/70 rounded-full w-14 h-14 flex items-center justify-center shadow-xl hover:bg-black/90 transition">×</button>
