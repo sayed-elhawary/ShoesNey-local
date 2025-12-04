@@ -2,7 +2,7 @@
 import { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.shoes.app',
+  appId: 'com.ShoesNNet.aapp',
   appName: 'Shoes-Net',
   webDir: 'build', // تأكد إنه build
   bundledWebRuntime: false,

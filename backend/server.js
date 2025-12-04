@@ -255,7 +255,7 @@ app.set('emitUnreadCountUpdate', emitUnreadCountUpdate);
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on http://81.10.88.159:${PORT}`); // تم تصليح الـ http//
+  console.log(`Server running on http://72.60.186.188:${PORT}`); // تم تصليح الـ http//
   console.log(`API: https://shoesnet.shop/api`);
   console.log(`Socket.IO: Heartbeat every 15s`);
 });
